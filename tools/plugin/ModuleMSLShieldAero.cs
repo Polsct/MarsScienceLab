@@ -15,19 +15,10 @@ namespace MSLAeroshell
         [KSPField] public FloatCurve cdMach = new FloatCurve();
         [KSPField] public bool onlyWithFAR = true;
 
-        // Readouts kept for debugging, not shown on the part menu.
-        const string Group = "mslShieldAero", GroupName = "#MSL_Aeroshell_UI_grp_ShieldAero";
-        [KSPField(guiName = "#MSL_Aeroshell_UI_Shield_aero_status", groupName = Group, groupDisplayName = GroupName, groupStartCollapsed = true)]
-        public string status = MSL.Localization.Text.Get("#MSL_Aeroshell_UI_standby");
-
-        [KSPField(guiName = "#MSL_Aeroshell_UI_Shield_drag", guiUnits = " kN", guiFormat = "F2", groupName = Group, groupDisplayName = GroupName, groupStartCollapsed = true)]
-        public float dragKN;
-
         ModuleDecouple decoupler;
         PartModule farModule;
-        MethodInfo farSetShielded;
+        Action<bool> farSetShielded;
         bool active;
-        readonly object[] shieldedArgs = new object[] { true };
         static readonly Func<Part, Vector3, Vector3> ZeroForce = (p, f) => Vector3.zero;
 
         public override void OnStart(StartState state)
@@ -40,10 +31,12 @@ namespace MSLAeroshell
                 cdMach.Add(2.09f, 1.368f);
                 cdMach.Add(5.83f, 1.588f);
             }
-            foreach (PartModule pm in part.Modules)
-                if (pm.moduleName == "FARAeroPartModule") farModule = pm;
+            farModule = MSL.Modules.Named(part, "FARAeroPartModule");
             if (farModule != null)
-                farSetShielded = farModule.GetType().GetMethod("SetShielded", BindingFlags.Public | BindingFlags.Instance);
+            {
+                MethodInfo m = farModule.GetType().GetMethod("SetShielded", BindingFlags.Public | BindingFlags.Instance);
+                if (m != null) farSetShielded = (Action<bool>)Delegate.CreateDelegate(typeof(Action<bool>), farModule, m, false);
+            }
         }
 
         void Activate()
@@ -55,27 +48,25 @@ namespace MSLAeroshell
                 if (mod != null && mod.CanWrite && mod.PropertyType == typeof(Func<Part, Vector3, Vector3>))
                     mod.SetValue(farModule, ZeroForce, null);
             }
-            status = farModule != null ? MSL.Localization.Text.Get("#MSL_Aeroshell_UI_active_FAR_bypassed") : MSL.Localization.Text.Get("#MSL_Aeroshell_UI_active");
-            Debug.Log("[MSLAeroshell] " + part.partInfo.title + ": jettisoned-shield aero " + status);
+            Debug.Log("[MSLAeroshell] " + part.partInfo.title + ": jettisoned-shield aero active" + (farModule != null ? ", FAR bypassed" : ""));
         }
 
         void FixedUpdate()
         {
-            if (!HighLogic.LoadedSceneIsFlight || vessel == null || part.Rigidbody == null) return;
+            if (!HighLogic.LoadedSceneIsFlight || vessel == null || vessel.packed || part.Rigidbody == null) return;
             if (!active)
             {
                 if (decoupler == null || !decoupler.isDecoupled) return;
-                if (onlyWithFAR && farModule == null) { status = MSL.Localization.Text.Get("#MSL_Aeroshell_UI_inactive_no_FAR"); enabled = false; return; }
+                if (onlyWithFAR && farModule == null) { enabled = false; return; }
                 Activate();
             }
-            if (farSetShielded != null) farSetShielded.Invoke(farModule, shieldedArgs);   // re-assert every frame
+            if (farSetShielded != null) farSetShielded(true);   // re-assert every frame
             Vector3d v = vessel.srf_velocity;
             double speed = v.magnitude;
-            if (speed < 0.1 || vessel.atmDensity <= 0) { dragKN = 0; return; }
+            if (speed < 0.1 || vessel.atmDensity <= 0) return;
             double q = 0.5 * vessel.atmDensity * speed * speed;
             double kN = q * cdMach.Evaluate((float)vessel.mach) * referenceArea / 1000.0;   // rigidbody mass is in tonnes
             part.Rigidbody.AddForce(-(Vector3)(v / speed) * (float)kN, ForceMode.Force);
-            dragKN = (float)kN;
         }
 
         public override string GetInfo()

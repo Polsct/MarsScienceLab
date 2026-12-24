@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.1 (2026-12-25)
+
+- New: the Perseverance rover, with rock coring and sample tubes.
+- New: the Ingenuity helicopter, carried under Perseverance.
+- New: rover camera window (Beta).
+- Reworked Curiosity model.
+- Fixes to entry, descent and landing and to the rovers, and other bug fixes.
+- Replaces 1.1.0. If you installed 1.1.0, delete the old `GameData/MarsScienceLab` folder before installing this one.
+
 ## 1.0.1 (2026-11-20)
 
 - Small fixes to the Curiosity rover and Sky Crane.

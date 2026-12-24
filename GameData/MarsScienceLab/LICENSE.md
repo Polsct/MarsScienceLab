@@ -7,10 +7,19 @@ is released under the MIT License below.
 
 ## NASA
 
-This mod is a fan recreation of NASA's Mars Science Laboratory. It is not affiliated with or endorsed by NASA, JPL
-or any of the companies that built the spacecraft. Parts of the Curiosity rover mesh are derived from the Curiosity
-Rover model published by NASA 3D Resources (NASA/JPL-Caltech). The rocker-bogie suspension meshes are derived from
-the Mars 2020 Perseverance Rover model published by NASA 3D Resources (NASA/JPL-Caltech).
+This mod is a fan recreation of NASA's Mars Science Laboratory and of the Mars 2020 rover and helicopter. It is not
+affiliated with or endorsed by NASA, JPL or any of the companies that built the spacecraft.
+
+These meshes are derived from models published by NASA 3D Resources (NASA/JPL-Caltech):
+
+- Curiosity: parts of the rover from the Curiosity Rover model; the parts it shares with
+  Perseverance from the Mars 2020 Perseverance Rover model.
+- Perseverance: the Mars 2020 Perseverance Rover model.
+- Ingenuity: the Ingenuity Mars Helicopter model.
+- Sample tube: the Mars 2020 Sample Tube model.
+
+The rocker-bogie suspension of both rovers and Ingenuity's debris shield are derived from the M2020 Perseverance Rover
+and Helicopter URDF models published by JPL (NASA/JPL-Caltech).
 
 ## MIT License
 

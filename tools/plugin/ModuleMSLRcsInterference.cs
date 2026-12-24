@@ -11,21 +11,11 @@ namespace MSLAeroshell
 {
     public class ModuleMSLRcsInterference : PartModule
     {
-        // Always on (no part-menu switch); the flight readouts stay off the part menu.
-        const string Group = "mslGuidance", GroupName = "#MSL_Aeroshell_UI_grp_Guidance";
-
         [KSPField] public FloatCurve gainMach = new FloatCurve();
         [KSPField] public FloatCurve couplingMach = new FloatCurve();
         [KSPField] public float qHalf = 0.5f;                      // kPa, interaction needs aftbody pressure
         [KSPField] public string rcsPartPrefix = "MSL.SC.";        // descent-stage RCS parts
         [KSPField] public string stagePartName = "MSL.SkyCrane";
-
-        [KSPField(guiName = "#MSL_Aeroshell_UI_Interference_status", groupName = Group, groupDisplayName = GroupName, groupStartCollapsed = false)]
-        public string status = MSL.Localization.Text.Get("#MSL_Aeroshell_UI_standby");
-        [KSPField(guiName = "#MSL_Aeroshell_UI_Interference_torque", guiUnits = " kN m", guiFormat = "F3", groupName = Group, groupDisplayName = GroupName, groupStartCollapsed = false)]
-        public float torqueKNm;
-        [KSPField(guiName = "#MSL_Aeroshell_UI_Interference_RCS", guiFormat = "P0", groupName = Group, groupDisplayName = GroupName, groupStartCollapsed = false)]
-        public float ratio;
 
         readonly List<ModuleRCS> rcs = new List<ModuleRCS>();
         Vessel topologyVessel;
@@ -62,12 +52,10 @@ namespace MSLAeroshell
         void FixedUpdate()
         {
             if (!HighLogic.LoadedSceneIsFlight || vessel == null || part.Rigidbody == null || vessel.packed) return;
-            torqueKNm = 0f;
-            ratio = 0f;
             Refresh();
-            if (rcs.Count == 0) { status = MSL.Localization.Text.Get("#MSL_Aeroshell_UI_no_descent_stage_RCS"); return; }
+            if (rcs.Count == 0) return;
             double q = vessel.dynamicPressurekPa;
-            if (q <= 1e-4 || vessel.srfSpeed < 1) { status = MSL.Localization.Text.Get("#MSL_Aeroshell_UI_no_flow"); return; }
+            if (q <= 1e-4 || vessel.srfSpeed < 1) return;
             Vector3 com = vessel.CoM;
             Vector3 T = Vector3.zero;
             for (int i = 0; i < rcs.Count; i++)
@@ -84,19 +72,16 @@ namespace MSLAeroshell
                 }
             }
             float mag = T.magnitude;
-            if (mag < 1e-6f) { status = MSL.Localization.Text.Get("#MSL_Aeroshell_UI_jets_off"); return; }
+            if (mag < 1e-6f) return;
             float mach = (float)vessel.mach;
             float ramp = (float)(q / (q + qHalf));
             Vector3 dT = T * (gainMach.Evaluate(mach) * ramp);
             // capsule axis: the heat-shield (top) node side, +Y of the backshell; it should face the flow
             Vector3 axis = part.transform.up;
-            Vector3 into = -(Vector3)vessel.srf_velocity.normalized;
+            Vector3 into = (Vector3)vessel.srf_velocity.normalized;
             Vector3 k2 = Vector3.Cross(axis, into);
             if (k2.sqrMagnitude > 1e-6f) dT += k2.normalized * (mag * couplingMach.Evaluate(mach) * ramp);
             part.Rigidbody.AddTorque(dT, ForceMode.Force);              // kN m on a tonne rigid body
-            torqueKNm = dT.magnitude;
-            ratio = torqueKNm / mag;
-            status = KSP.Localization.Localizer.Format("#MSL_Aeroshell_UI_active_M_1", mach.ToString("F1"));
         }
 
         public override string GetInfo()

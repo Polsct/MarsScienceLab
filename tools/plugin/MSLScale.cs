@@ -1,37 +1,36 @@
 // MSLScale - MSL part scale for the planet pack in use.
-// Without RealSolarSystem the stock-scale patches put every part at 0.625 x, which only suits stock Kerbin. After
-// ModuleManager and before the part loader, parts are rescaled from the home world radius:
+// Without RealSolarSystem the 1:1 parts are rescaled from the home world radius, after ModuleManager and before the
+// part loader:
 //     s = 0.625 x (R / 600 km) ^ (ln 1.6 / ln (6371 / 600)), clamped to 0.625 .. 1
-// (KSRSS 0.83, JNSQ 0.76, real-scale Sol 1.0). GameData/MarsScienceLab/MSL_Scale.cfg can set the number instead.
-// With RealSolarSystem nothing happens (parts 1:1).
-// Patches/MSL_ScaleTable.cfg lists what the stock patches scale and with which power (lengths 1, masses / thrust /
-// areas 2, torques 3); each value is multiplied by (s / rescaleFactor)^p, so ballistic coefficient, T/W and
-// delta-v stay those of the 1:1 parts. Shipped craft get *_Scaled.craft copies at the new scale.
+// (stock Kerbin 0.625, KSRSS 0.83, JNSQ 0.76, real-scale Sol 1.0). GameData/MarsScienceLab/MSL_Scale.cfg can set the
+// number instead. With RealSolarSystem nothing happens (parts 1:1).
+// Patches/MSL_ScaleTable.cfg lists what is scaled and with which power (lengths 1, masses / thrust / areas 2,
+// torques 3); each value is multiplied by s^p, so ballistic coefficient, T/W and delta-v stay those of the 1:1 parts.
+// Shipped craft get *_Scaled.craft copies at the new scale.
 using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
-using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.RegularExpressions;
 using UnityEngine;
 
 namespace MSLAeroshell
 {
-    [KSPAddon(KSPAddon.Startup.Instantly, true)]
-    public class MSLScale : MonoBehaviour
+    public static class MSLScale
     {
         const double StockRadius = 600000, EarthRadius = 6371000, StockScale = 0.625;
         static readonly string[] Crafts = { "MSL_Guided_Entry", "MSL_Curiosity_2012" };
         static readonly CultureInfo C = CultureInfo.InvariantCulture;
 
-        // the scale the parts were left at (0 until the post-patch pass has run; 1 with RSS)
+        // the scale the parts were left at (0 until ModuleManagerPostLoad has run; 1 with RSS)
         internal static double Scale;
         static bool done;
 
-        void Awake() { MSLPostPatch.Register(typeof(MSLScale), "Apply"); }
-
-        // also called from ModuleManagerPostLoad in case the post-patch callback could not be registered: once only
-        static void Apply()
+        // ModuleManager calls this static method in every assembly after all patches (and on a ConfigCache load), before
+        // the part loader. Once only: it runs again after a database reload
+        public static void ModuleManagerPostLoad()
         {
             if (done || GameDatabase.Instance == null) return;
             done = true;
@@ -39,54 +38,34 @@ namespace MSLAeroshell
             catch (Exception e) { Debug.LogError("[MSLAeroshell] scale: " + e); }
         }
 
-        public static void ModuleManagerPostLoad() { Apply(); }
-
-        static bool Loaded(string assembly)
-        {
-            foreach (AssemblyLoader.LoadedAssembly a in AssemblyLoader.loadedAssemblies)
-                if (a.name == assembly) return true;
-            return false;
-        }
-
         static void Rescale()
         {
-            if (Loaded("RealSolarSystem")) { Scale = 1; Debug.Log("[MSLAeroshell] scale: RealSolarSystem, parts 1:1"); return; }
+            if (MSL.Modules.Loaded("RealSolarSystem")) { Scale = 1; Debug.Log("[MSLAeroshell] scale: RealSolarSystem, parts 1:1"); return; }
             ConfigNode table = null;
             foreach (ConfigNode t in GameDatabase.Instance.GetConfigNodes("MSL_SCALE_TABLE")) table = t;
-            if (table == null) { Debug.LogWarning("[MSLAeroshell] scale: no MSL_SCALE_TABLE, parts left at stock scale"); Scale = StockScale; return; }
-            double stock = Num(table.GetValue("stockScale"), StockScale);
+            if (table == null) { Debug.LogWarning("[MSLAeroshell] scale: no MSL_SCALE_TABLE, parts left 1:1"); Scale = 1; return; }
 
             string how;
             double s = Target(out how);
             Scale = s;
             Debug.Log("[MSLAeroshell] scale: " + how + " -> MSL parts at " + s.ToString("0.###", C) + " x");
-            if (Math.Abs(s - stock) < 1e-4) return;
+            if (Math.Abs(s - 1) < 1e-4) return;
 
-            var parts = new Dictionary<string, ConfigNode>();
-            foreach (ConfigNode p in GameDatabase.Instance.GetConfigNodes("PART"))
+            int parts = 0, n = 0;
+            foreach (ConfigNode part in GameDatabase.Instance.GetConfigNodes("PART"))
             {
-                string name = p.GetValue("name");
-                if (name != null) parts[name.Replace('.', '_')] = p;
-            }
-            int n = 0;
-            foreach (ConfigNode row in table.GetNodes("PART"))
-            {
-                ConfigNode part;
-                if (!parts.TryGetValue(row.GetValue("name") ?? "", out part)) continue;
-                // the scale this part is at now: the stock patch's rescaleFactor (a part another mod pinned is left alone)
-                double now = Num(part.GetValue("rescaleFactor"), 1);
-                if (Math.Abs(now - stock) > 1e-4) continue;
-                double k = s / now;
-                foreach (string entry in row.GetValues("scale"))
+                // a part another mod already rescaled is left alone
+                if (!(part.GetValue("name") ?? "").StartsWith("MSL_") || Math.Abs(Num(part.GetValue("rescaleFactor"), 1) - 1) > 1e-4) continue;
+                parts++;
+                foreach (string entry in table.GetValues("scale"))
                 {
-                    int comma = entry.LastIndexOf(',');
-                    if (comma < 0) continue;
-                    double power = Num(entry.Substring(comma + 1), double.NaN);
-                    if (double.IsNaN(power)) continue;
-                    n += Walk(part, entry.Substring(0, comma).Trim().Split('/'), 0, Math.Pow(k, power));
+                    string[] e = entry.Split(',');
+                    double power = e.Length > 1 ? Num(e[1], double.NaN) : double.NaN;
+                    if (double.IsNaN(power)) { if (parts == 1) Debug.LogWarning("[MSLAeroshell] scale: bad table row " + entry); continue; }
+                    n += Walk(part, e[0].Trim().Split('/'), 0, Math.Pow(s, power), e.Length > 2 ? e[2].Trim() : null);
                 }
             }
-            Debug.Log("[MSLAeroshell] scale: " + n + " values rescaled from " + stock.ToString("0.###", C) + " x");
+            Debug.Log("[MSLAeroshell] scale: " + n + " values of " + parts + " parts rescaled from 1:1");
         }
 
         // the wanted scale: MSL_SCALE { scale = auto | number } (MSL_Scale.cfg), else from the home world radius
@@ -116,29 +95,34 @@ namespace MSLAeroshell
                     double r = prop != null ? Num(prop.GetValue("radius"), double.NaN) : double.NaN;
                     string name = body.GetValue("cbNameLater") ?? body.GetValue("name");
                     if (prop != null && string.Equals(prop.GetValue("isHomeWorld"), "true", StringComparison.OrdinalIgnoreCase))
-                    { radius = r; home = name; }
+                    { if (!double.IsNaN(r)) { radius = r; home = name; } }
                     else if (body.GetValue("name") == "Kerbin" && double.IsNaN(kerbin)) { kerbin = r; if (home == null) home = name; }
                 }
             if (double.IsNaN(radius)) radius = kerbin;
+            double resize = 1;
+            foreach (ConfigNode sd in GameDatabase.Instance.GetConfigNodes("SigmaDimensions")) resize = Num(sd.GetValue("Resize"), 1);
             if (double.IsNaN(radius))
             {
-                // no radius in the configs: the stock 600 km, times Sigma Dimensions' Resize where it is installed
-                double resize = 1;
-                foreach (ConfigNode sd in GameDatabase.Instance.GetConfigNodes("SigmaDimensions")) resize = Num(sd.GetValue("Resize"), 1);
                 radius = StockRadius * resize;
                 how = resize != 1 ? "Sigma Dimensions Resize " + resize.ToString("0.###", C) : "stock home world";
             }
-            else how = "home world " + (home ?? "?");
+            else
+            {
+                radius *= resize;
+                how = "home world " + (home ?? "?") + (resize != 1 ? " x Sigma Dimensions " + resize.ToString("0.###", C) : "");
+            }
             how += " radius " + (radius / 1000).ToString("0", C) + " km";
             return radius;
         }
 
-        // path segments NODE[name] (name with a trailing * is a prefix, * alone any) down to a value; returns the count
-        static int Walk(ConfigNode node, string[] path, int i, double f)
+        // path segments NODE[name] (name with a trailing * is a prefix, * alone any) down to a value; returns the count.
+        // missing: the module's built-in default, written out scaled where the cfg leaves the field out
+        static int Walk(ConfigNode node, string[] path, int i, double f, string missing)
         {
             string seg = path[i];
             if (i == path.Length - 1)
             {
+                if (missing != null && !node.HasValue(seg)) node.AddValue(seg, missing);
                 int n = 0;
                 foreach (ConfigNode.Value v in node.values)
                 {
@@ -157,7 +141,7 @@ namespace MSLAeroshell
                 if (child.name != type) continue;
                 string name = child.GetValue("name") ?? "";
                 bool match = pat == "*" || (pat.EndsWith("*") ? name.StartsWith(pat.Substring(0, pat.Length - 1)) : name == pat);
-                if (match) count += Walk(child, path, i + 1, f);
+                if (match) count += Walk(child, path, i + 1, f, missing);
             }
             return count;
         }
@@ -184,20 +168,55 @@ namespace MSLAeroshell
         // ---- craft: Ships/VAB/<craft>_Scaled.craft from the 1:1 craft, written at the main menu
         internal static void WriteCraft()
         {
+            if (!(Scale > 0)) return;
             string dir = Path.Combine(KSPUtil.ApplicationRootPath, "Ships/VAB");
-            bool need = Scale > 0 && Math.Abs(Scale - StockScale) > 1e-4 && Math.Abs(Scale - 1) > 1e-4;
             foreach (string name in Crafts)
             {
                 string src = Path.Combine(dir, name + ".craft"), dst = Path.Combine(dir, name + "_Scaled.craft");
                 try
                 {
-                    if (!need) { if (File.Exists(dst)) File.Delete(dst); continue; }
-                    if (!File.Exists(src)) continue;
-                    File.WriteAllText(dst, ScaleCraft(File.ReadAllText(src), Scale, " (" + Scale.ToString("0.###", C) + "x)"));
-                    Debug.Log("[MSLAeroshell] scale: wrote " + dst);
+                    if (!UpdateCraft(src, dst, Scale))
+                        Debug.LogWarning("[MSLAeroshell] scale: keeping edited or unmarked craft " + dst);
                 }
                 catch (Exception e) { Debug.LogWarning("[MSLAeroshell] scale: craft " + name + ": " + e.Message); }
             }
+        }
+
+        // A VAB save strips comments. A text edit can keep the marker, so verify the content too.
+        const string Stamp = "\n// MSL generated craft SHA256 ";
+        static string Stamped(string craft)
+        {
+            using (var hash = SHA256.Create())
+                return craft + Stamp + BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(craft))) + "\n";
+        }
+
+        static bool UpdateCraft(string src, string dst, double scale)
+        {
+            bool need = Math.Abs(scale - StockScale) > 1e-4 && Math.Abs(scale - 1) > 1e-4;
+            bool exists = File.Exists(dst);
+            if (need ? !File.Exists(src) : !exists) return true;
+            string next = need ? Stamped(ScaleCraft(File.ReadAllText(src), scale, " (" + scale.ToString("0.###", C) + "x)")) : null;
+            using (var file = File.Open(dst, exists ? FileMode.Open : FileMode.CreateNew))
+            {
+                if (exists)
+                {
+                    string old;
+                    using (var reader = new StreamReader(file, new UTF8Encoding(false, true), false, 4096, true))
+                        old = reader.ReadToEnd();
+                    int mark = old.LastIndexOf(Stamp, StringComparison.Ordinal);
+                    if (mark < 0 || old != Stamped(old.Substring(0, mark))) return false;
+                    if (old == next) return true;
+                }
+                if (need)
+                {
+                    byte[] bytes = Encoding.UTF8.GetBytes(next);
+                    file.Position = 0;
+                    file.Write(bytes, 0, bytes.Length);
+                    file.SetLength(bytes.Length);
+                }
+            }
+            if (!need) File.Delete(dst);
+            return true;
         }
 
         static readonly Regex Pos = new Regex(@"^(\s*)(pos|attPos|attPos0) = (.+)$");
@@ -265,27 +284,5 @@ namespace MSLAeroshell
     public class MSLScaleCraft : MonoBehaviour
     {
         void Start() { MSLScale.WriteCraft(); }
-    }
-
-    // ModuleManager post-patch callbacks, registered by reflection (no compile-time reference to ModuleManager): they
-    // run after all patches (and on a ConfigCache load), before ModuleManagerPostLoad and the part / contract loaders
-    internal static class MSLPostPatch
-    {
-        internal static void Register(Type owner, string method)
-        {
-            try
-            {
-                Type loader = null, callback = null;
-                foreach (AssemblyLoader.LoadedAssembly a in AssemblyLoader.loadedAssemblies)
-                {
-                    if (loader == null) loader = a.assembly.GetType("ModuleManager.PostPatchLoader");
-                    if (callback == null) callback = a.assembly.GetType("ModuleManager.ModuleManagerPostPatchCallback");
-                }
-                MethodInfo add = loader != null ? loader.GetMethod("AddPostPatchCallback", BindingFlags.Public | BindingFlags.Static) : null;
-                if (add != null && callback != null)
-                    add.Invoke(null, new object[] { Delegate.CreateDelegate(callback, owner.GetMethod(method, BindingFlags.NonPublic | BindingFlags.Static)) });
-            }
-            catch (Exception e) { Debug.LogWarning("[MSLAeroshell] " + owner.Name + ": no post-patch callback (" + e.Message + ")"); }
-        }
     }
 }

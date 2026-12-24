@@ -11,7 +11,7 @@ using System;
 using System.Collections.Generic;
 using UnityEngine;
 
-[assembly: KSPAssembly("MSLSkyCrane", 1, 0)]
+[assembly: KSPAssembly("MSLSkyCrane", 1, 1)]
 
 namespace MSLSkyCrane
 {
@@ -24,6 +24,7 @@ namespace MSLSkyCrane
         // The stage's RCS (MSL_SC_RCS pairs) is the entry control system; it is disarmed while the MLEs burn under this
         // module (it would fight the throttle split) and re-armed when they stop.
         [KSPField] public bool holdRcsInPoweredFlight = true;
+        [KSPField(isPersistant = true)] public bool rcsHeld;
 
         // External command: torque in vessel axes as a fraction [-1, 1] of the authority; replaces ctrlState for this frame.
         [NonSerialized] public Vector3? overrideCommand;
@@ -31,13 +32,11 @@ namespace MSLSkyCrane
         // stage flies whether or not it is the active vessel. Ignited engines count as burning even at zero thrust.
         [NonSerialized] public float? overrideThrottle;
 
-        // Nozzles under control: engines[i] owns thrust transform nozzle[i] (one per MSL_SC_MLE part, or all
-        // transforms of a single multi-nozzle engine on this part).
+        // Nozzles under control: engines[i] owns thrust transform nozzle[i] (one per MSL_SC_MLE part).
         public readonly List<ModuleEngines> engines = new List<ModuleEngines>();
         readonly List<Transform> nozzles = new List<Transform>();
         readonly List<Part> scan = new List<Part>();
         readonly List<ModuleRCS> heldRcs = new List<ModuleRCS>();
-        bool singlePart;
         int n;
         Vector3[] unitArms;
         DescentMixer mixer;
@@ -64,25 +63,14 @@ namespace MSLSkyCrane
             if (!overrideThrottle.HasValue) ReleaseThrottles();
             engines.Clear();
             nozzles.Clear();
-            singlePart = false;
-            foreach (ModuleEngines e in part.FindModulesImplementing<ModuleEngines>())
-                if (Matches(e) && e.thrustTransforms.Count > 0)
-                {
-                    singlePart = true;
-                    foreach (Transform t in e.thrustTransforms) { engines.Add(e); nozzles.Add(t); }
-                    break;
-                }
-            if (!singlePart)
+            scan.Clear();
+            scan.AddRange(part.children);
+            for (int k = 0; k < scan.Count; k++)
             {
-                scan.Clear();
-                scan.AddRange(part.children);
-                for (int k = 0; k < scan.Count; k++)
-                {
-                    Part p = scan[k];
-                    foreach (ModuleEngines e in p.FindModulesImplementing<ModuleEngines>())
-                        if (Matches(e) && e.thrustTransforms.Count > 0) { engines.Add(e); nozzles.Add(e.thrustTransforms[0]); }
-                    scan.AddRange(p.children);
-                }
+                Part p = scan[k];
+                foreach (ModuleEngines e in p.FindModulesImplementing<ModuleEngines>())
+                    if (Matches(e) && e.thrustTransforms.Count > 0) { engines.Add(e); nozzles.Add(e.thrustTransforms[0]); }
+                scan.AddRange(p.children);
             }
             if (engines.Count != n)
             {
@@ -95,7 +83,6 @@ namespace MSLSkyCrane
         // Back to the main throttle (control off, or engines leaving the stage).
         void ReleaseThrottles()
         {
-            if (singlePart) return;
             foreach (ModuleEngines e in engines)
                 if (e != null) { e.independentThrottle = false; e.independentThrottlePercentage = 0f; }
         }
@@ -114,10 +101,9 @@ namespace MSLSkyCrane
             return false;
         }
 
-        float FinalThrust()
+        internal float FinalThrust()
         {
             float f = 0f;
-            if (singlePart) return n > 0 && engines[0] != null ? engines[0].finalThrust : 0f;
             for (int i = 0; i < n; i++) if (engines[i] != null) f += engines[i].finalThrust;
             return f;
         }
@@ -137,15 +123,13 @@ namespace MSLSkyCrane
 
         public void FixedUpdate()
         {
-            if (!HighLogic.LoadedSceneIsFlight || n == 0 || vessel == null) return;
-            List<float> m = singlePart ? engines[0].thrustTransformMultipliers : null;
-            if (singlePart && (m == null || m.Count != n)) return;
+            if (!HighLogic.LoadedSceneIsFlight || n == 0 || vessel == null || vessel.packed) return;
             bool burning = overrideThrottle.HasValue ? Ignited() : Burning();
             HoldRcs(holdRcsInPoweredFlight && burning);
             if (!burning)
             {
-                if (singlePart) for (int i = 0; i < n; i++) m[i] = 1f / n;
-                else ReleaseThrottles();
+                overrideCommand = null;
+                ReleaseThrottles();
                 splitDisplay = 0f;
                 return;
             }
@@ -164,11 +148,6 @@ namespace MSLSkyCrane
             for (int i = 0; i < n; i++) mixer.SetArm(i, a[i].x, a[i].y, a[i].z);
             mixer.Mix(want.x, want.y, want.z, want.magnitude, authority, maxSplit);
             splitDisplay = (float)(maxSplit * Math.Min(1.0, want.magnitude) * authority);
-            if (singlePart)
-            {
-                for (int i = 0; i < n; i++) m[i] = mixer.Weights[i];
-                return;
-            }
             // Per-engine throttle = main throttle x n x weight. Near full throttle the largest share would
             // exceed 100 %: scale all engines down together so the torque direction survives.
             float main = overrideThrottle.HasValue ? Mathf.Clamp01(overrideThrottle.Value) : vessel.ctrlState.mainThrottle, top = 0f;
@@ -191,13 +170,29 @@ namespace MSLSkyCrane
             {
                 foreach (Part c in part.children)
                     if (c.partInfo != null && c.partInfo.name == "MSL.SC.RCS")
-                        foreach (ModuleRCS r in c.FindModulesImplementing<ModuleRCS>())
-                            if (r.rcsEnabled) { r.rcsEnabled = false; heldRcs.Add(r); }
+                        foreach (PartModule pm in c.Modules)
+                        {
+                            // every physics frame while powered: walk the modules, no list per call
+                            ModuleRCS r = pm as ModuleRCS;
+                            if (r != null && r.rcsEnabled) { r.rcsEnabled = false; heldRcs.Add(r); rcsHeld = true; }
+                        }
             }
             else if (heldRcs.Count > 0)
             {
                 foreach (ModuleRCS r in heldRcs) if (r != null) r.rcsEnabled = true;
                 heldRcs.Clear();
+                rcsHeld = false;
+            }
+            else if (rcsHeld)
+            {
+                foreach (Part c in part.children)
+                    if (c.partInfo != null && c.partInfo.name == "MSL.SC.RCS")
+                        foreach (PartModule pm in c.Modules)
+                        {
+                            ModuleRCS r = pm as ModuleRCS;
+                            if (r != null) r.rcsEnabled = true;
+                        }
+                rcsHeld = false;
             }
         }
 
@@ -273,7 +268,7 @@ namespace MSLSkyCrane
                 {
                     string[] f = poses[i].Trim().Split(' ');
                     float[] v = new float[7];
-                    for (int k = 0; k < 7; k++) v[k] = float.Parse(f[k], System.Globalization.CultureInfo.InvariantCulture);
+                    for (int k = 0; k < 7; k++) v[k] = MSL.Modules.Number(f[k]);
                     poseTs[i].localPosition = new Vector3(v[0], v[1], v[2]);
                     poseTs[i].localRotation = new Quaternion(v[3], v[4], v[5], v[6]);
                 }
@@ -281,22 +276,11 @@ namespace MSLSkyCrane
             }
         }
 
-        // Variant for the parent node this engine sits on, or null (not on a Sky Crane MLE node).
-        public string VariantFor(string nodeId)
-        {
-            foreach (string pair in mountVariants.Split(','))
-            {
-                string[] kv = pair.Split(':');
-                if (kv.Length == 2 && kv[0].Trim() == nodeId) return kv[1].Trim();
-            }
-            return null;
-        }
-
         void Match()
         {
             if (part.parent == null) return;
             AttachNode node = part.parent.FindAttachNodeByPart(part);
-            string variant = node != null ? VariantFor(node.id) : null;
+            string variant = node != null ? MSL.Modules.VariantFor(mountVariants, node.id) : null;
             ModulePartVariants variants = part.FindModuleImplementing<ModulePartVariants>();
             if (variant == null || variants == null || variants.SelectedVariant == null || variants.SelectedVariant.Name == variant) return;
             variants.SetVariant(variant);
@@ -336,11 +320,13 @@ namespace MSLSkyCrane
         [KSPField] public float twistDamping = 0.8f;
         // Part menu group "Sky crane": release before, cut while the bridles hold the rover, the payout once out.
         const string Group = "mslSkyCrane", GroupName = "#MSL_SkyCrane_UI_grp_SkyCrane";
-        [KSPField(guiActive = true, guiActiveEditor= false, guiName = "#MSL_SkyCrane_UI_Bridle", groupName = Group, groupDisplayName = GroupName)] public string status = MSL.Localization.Text.Get("#MSL_SkyCrane_UI_stowed");
-        [KSPField(guiActive = true, guiActiveEditor= false, guiName = "#MSL_SkyCrane_UI_Bridle_out", guiUnits = " m", guiFormat = "F2", groupName = Group, groupDisplayName = GroupName)] public float payout;
+        [KSPField(guiActive = true, guiActiveEditor = false, guiName = "#MSL_SkyCrane_UI_Bridle", groupName = Group, groupDisplayName = GroupName)] public string status = MSL.Localization.Text.Get("#MSL_SkyCrane_UI_stowed");
+        [KSPField(guiActive = true, guiActiveEditor = false, guiName = "#MSL_SkyCrane_UI_Bridle_out", guiUnits = " m", guiFormat = "F2", groupName = Group, groupDisplayName = GroupName)] public float payout;
 
         public Part rover;
-        public bool lowering, cut;
+        public bool lowering;
+        [KSPField(isPersistant = true)] public bool cut;
+        public bool Active { get { return lowering || pending; } }
         public float tension;                               // kN, sum over the three bridles
         Transform exit;
         readonly List<Transform> tips = new List<Transform>();
@@ -353,9 +339,57 @@ namespace MSLSkyCrane
         int umbPhase;                                       // 0 off, 1 hanging, 2 cut: break-tie holds, 3 retracting
         float umbPhaseTime;
         const int UmbPoints = 160;
-        float startLength, startTime;
+        // Hotspot 9: the cable wiggle noise is fixed along the cable - a function of the distance
+        // from the rover end - so both Perlin fields are tabulated once (per pitch/span) and
+        // interpolated per point instead of running 2 x 160 PerlinNoise calls every render frame.
+        const int UmbNoiseSamples = 2048;
+        float[] umbNoiseR;                                  // 0.7 + 0.6 * Perlin(q * 0.5, 0.37)
+        float[] umbNoisePh;                                 // 1.5 * (Perlin(q * 0.27, 4.1) - 0.5)
+        float umbNoiseStep, umbNoiseSpan;                   // metres from the rover end per sample; covered span
+        float umbNoisePitch = -1f;                          // curlPitch the current table was built for
+        uint roverFlightID;
         Vector3 twistRef;                                   // stage forward in rover axes at release
         bool pending, destroying, fullLength;
+
+        public override void OnSave(ConfigNode node)
+        {
+            base.OnSave(node);
+            if (!Active || cut) return;
+            // The tips stay on the stage model. Once separated, only the rover-local anchors are valid.
+            ConfigNode link = node.AddNode("BRIDLE");
+            link.AddValue("rover", roverFlightID);
+            link.AddValue("payout", payout.ToString("R", System.Globalization.CultureInfo.InvariantCulture));
+            link.AddValue("twist", ConfigNode.WriteVector(twistRef));
+            link.AddValue("umbilical", ConfigNode.WriteVector(roverUmbilical));
+            for (int i = 0; i < roverAnchors.Count; i++)
+                link.AddValue("anchor" + i, ConfigNode.WriteVector(roverAnchors[i]));
+        }
+
+        static bool ReadVector(ConfigNode node, string key, ref Vector3 value)
+        {
+            return node.TryGetValue(key, ref value) && value.sqrMagnitude < float.PositiveInfinity;
+        }
+
+        public override void OnLoad(ConfigNode node)
+        {
+            base.OnLoad(node);
+            pending = false;
+            ConfigNode link = node.GetNode("BRIDLE");
+            if (link == null || cut) return;
+            float length = 0;
+            if (!link.TryGetValue("rover", ref roverFlightID) || roverFlightID == 0 ||
+                !link.TryGetValue("payout", ref length) || !(length >= 0 && length <= bridleLength) ||
+                !ReadVector(link, "twist", ref twistRef) || !ReadVector(link, "umbilical", ref roverUmbilical)) return;
+            roverAnchors.Clear();
+            Vector3 anchor = Vector3.zero;
+            for (int i = 0, count = tipTransforms.Split(',').Length; i < count; i++)
+            {
+                if (!ReadVector(link, "anchor" + i, ref anchor)) return;
+                roverAnchors.Add(anchor);
+            }
+            payout = length;
+            pending = true;
+        }
 
         public override void OnStart(StartState state)
         {
@@ -364,6 +398,8 @@ namespace MSLSkyCrane
             foreach (string s in tipTransforms.Split(',')) { Transform t = part.FindModelTransform(s.Trim()); if (t != null) tips.Add(t); }
             umbExit = part.FindModelTransform(umbilicalExitTransform);
             umbTip = part.FindModelTransform(umbilicalTipTransform);
+            if (pending) status = MSL.Localization.Text.Get("#MSL_SkyCrane_UI_rover_released");
+            if (cut) status = MSL.Localization.Text.Get("#MSL_SkyCrane_UI_cut");
             UpdateMenu();
         }
 
@@ -381,7 +417,14 @@ namespace MSLSkyCrane
         [KSPEvent(guiActive = true, guiName = "#MSL_SkyCrane_UI_Release_and_lower_rover", groupName = Group, groupDisplayName = GroupName)]
         public void StartLowering()
         {
-            if (lowering || pending || cut || exit == null || tips.Count == 0) return;
+            if (lowering || pending || cut || exit == null || tips.Count == 0 || vessel == null || vessel.packed) return;
+            // OnStart can run before the spawned part's model is attached (the stack test builds the
+            // vessel from the craft at runtime, and the cable started on the bridle exit 0.503 m away -
+            // 2026-12-16e/f/g), so resolve the exit here too and say which one the cable starts from.
+            if (umbExit == null) umbExit = part.FindModelTransform(umbilicalExitTransform);
+            Debug.Log(string.Format("[MSL] {0}: umbilical starts on {1}, {2:F3} m from the bridle exit",
+                part.partInfo.name, umbExit != null ? umbilicalExitTransform : exitTransform,
+                Vector3.Distance(UmbilicalStart(), exit.position)));
             AttachNode node = part.FindAttachNode("bottom");
             rover = node != null ? node.attachedPart : null;
             // fallback: the first child that is not one of the stage's own components (engines, RCS, tanks)
@@ -389,6 +432,7 @@ namespace MSLSkyCrane
                 foreach (Part c in part.children)
                     if (c.partInfo == null || !c.partInfo.name.StartsWith("MSL.SC.")) { rover = c; break; }
             if (rover == null) { status = MSL.Localization.Text.Get("#MSL_SkyCrane_UI_no_rover_attached"); return; }
+            roverFlightID = rover.flightID;
             roverAnchors.Clear();
             foreach (Transform t in tips) roverAnchors.Add(rover.transform.InverseTransformPoint(t.position));
             Transform tie = string.IsNullOrEmpty(roverUmbilicalTransform) ? null : rover.FindModelTransform(roverUmbilicalTransform);
@@ -410,15 +454,16 @@ namespace MSLSkyCrane
         [KSPEvent(guiActive = true, guiName = "#MSL_SkyCrane_UI_Cut_bridles", groupName = Group, groupDisplayName = GroupName)]
         public void Cut()
         {
+            if (!lowering && !pending) return;   // stowed: the action group must not block the later release
             // reel and cutter sounds: Patches/MSL_SkyCrane_Sounds.cfg (none while the part is being destroyed)
-            if (part != null && !destroying && (lowering || pending))
+            if (part != null && !destroying)
             {
                 part.Effect("mslBridleReel", 0f);
                 part.Effect("mslBridleCut");
             }
             foreach (ConfigurableJoint j in joints) if (j != null) Destroy(j);
             joints.Clear();
-            foreach (LineRenderer l in lines) if (l != null) Destroy(l.gameObject);
+            foreach (LineRenderer l in lines) DestroyLine(l);
             lines.Clear();
             // the umbilical is not destroyed with the bridles: break-tie, then retract (LateUpdate)
             if (umbLine != null && umbPhase == 1 && !destroying && rover != null && part != null) { umbPhase = 2; umbPhaseTime = Time.time; }
@@ -433,14 +478,14 @@ namespace MSLSkyCrane
 
         void MakeJoints()
         {
-            if (rover == null || rover.rb == null || part.rb == null) return;
-            startLength = 0;
-            for (int i = 0; i < tips.Count; i++)
+            bool resume = payout > 0;
+            if (!resume)
             {
-                Vector3 tip = rover.transform.TransformPoint(roverAnchors[i]);
-                startLength = Mathf.Max(startLength, (tip - exit.position).magnitude);
+                foreach (Vector3 anchor in roverAnchors)
+                    payout = Mathf.Max(payout, Vector3.Distance(rover.transform.TransformPoint(anchor), exit.position));
+                twistRef = rover.transform.InverseTransformDirection(part.transform.forward);
             }
-            for (int i = 0; i < tips.Count; i++)
+            for (int i = 0; i < roverAnchors.Count; i++)
             {
                 ConfigurableJoint j = part.gameObject.AddComponent<ConfigurableJoint>();
                 j.connectedBody = rover.rb;
@@ -450,12 +495,12 @@ namespace MSLSkyCrane
                 j.xMotion = j.yMotion = j.zMotion = ConfigurableJointMotion.Limited;
                 j.angularXMotion = j.angularYMotion = j.angularZMotion = ConfigurableJointMotion.Free;
                 j.linearLimitSpring = new SoftJointLimitSpring { spring = spring, damper = damper };
-                j.linearLimit = new SoftJointLimit { limit = startLength, contactDistance = 0.05f };
+                j.linearLimit = new SoftJointLimit { limit = payout, contactDistance = 0.05f };
                 j.enableCollision = true;
                 j.breakForce = j.breakTorque = float.PositiveInfinity;
                 joints.Add(j);
             }
-            for (int i = 0; i < tips.Count; i++)                // the three load-bearing bridles
+            for (int i = 0; i < roverAnchors.Count; i++)        // the three load-bearing bridles
                 lines.Add(NewLine("MSL_Bridle_" + i, 2, lineWidth, new Color(0.10f, 0.10f, 0.09f)));   // dark
             if (umbTip != null)                                 // amber Kapton jacket, as the coil stowed in the device
             {
@@ -463,11 +508,10 @@ namespace MSLSkyCrane
                 umbLine = NewLine("MSL_Umbilical", UmbPoints, umbilicalWidth, new Color(0.62f, 0.42f, 0.10f));
                 umbPhase = 1;
             }
-            twistRef = rover.transform.InverseTransformDirection(part.transform.forward);
-            startTime = Time.time;
+            pending = false;
             lowering = true;
-            fullLength = false;
-            part.Effect("mslBridleStart");
+            fullLength = resume && payout >= bridleLength - 1e-3f;
+            if (!resume) part.Effect("mslBridleStart");
             status = MSL.Localization.Text.Get("#MSL_SkyCrane_UI_lowering");
             UpdateMenu();
         }
@@ -485,14 +529,52 @@ namespace MSLSkyCrane
             return l;
         }
 
+        // the line's own material (NewLine made it) goes with it
+        static void DestroyLine(LineRenderer l)
+        {
+            if (l == null) return;
+            if (l.sharedMaterial != null) Destroy(l.sharedMaterial);
+            Destroy(l.gameObject);
+        }
+
         void DropUmbilical()
         {
-            if (umbLine != null) Destroy(umbLine.gameObject);
+            DestroyLine(umbLine);
             umbLine = null;
             umbPhase = 0;
         }
 
-        Vector3 UmbilicalStart() { return (umbExit != null ? umbExit : exit).position; }
+        Vector3 UmbilicalStart()
+        {
+            // lazy: OnStart may run before the spawned part's model hierarchy is attached (see StartLowering)
+            if (umbExit == null) umbExit = part.FindModelTransform(umbilicalExitTransform);
+            return (umbExit != null ? umbExit : exit).position;
+        }
+
+        void EnsureUmbilicalNoise()
+        {
+            float pitch = Mathf.Max(curlPitch, 0.01f);
+            float span = bridleLength + umbilicalExtra;     // the cable never spans more than this
+            if (umbNoiseR != null && umbNoisePitch == pitch && umbNoiseSpan >= span) return;
+            umbNoisePitch = pitch;
+            umbNoiseSpan = span;
+            if (umbNoiseR == null) { umbNoiseR = new float[UmbNoiseSamples]; umbNoisePh = new float[UmbNoiseSamples]; }
+            umbNoiseStep = span / (UmbNoiseSamples - 1);
+            for (int i = 0; i < UmbNoiseSamples; i++)
+            {
+                float q = (i * umbNoiseStep) / pitch;
+                umbNoiseR[i] = 0.7f + 0.6f * Mathf.PerlinNoise(q * 0.5f, 0.37f);
+                umbNoisePh[i] = 1.5f * (Mathf.PerlinNoise(q * 0.27f, 4.1f) - 0.5f);
+            }
+        }
+        float UmbNoiseAt(float[] tab, float x)
+        {
+            float t = x / umbNoiseStep;
+            int i = (int)t;
+            if (i >= UmbNoiseSamples - 1) return tab[UmbNoiseSamples - 1];
+            float f = t - i;
+            return tab[i] + (tab[i + 1] - tab[i]) * f;
+        }
 
         // Umbilical from a (device exit) to b (rover end), cable length len: a curl about the chord whose radius takes up
         // the slack, at least curlRadius, faded out over 0.25 m at both ends; the phase counts from the rover end.
@@ -511,15 +593,16 @@ namespace MSLSkyCrane
             float r = Mathf.Clamp(Mathf.Sqrt(ratio * ratio - 1) / k * 1.3f, curlRadius, 6 * curlRadius);
             r = Mathf.Min(r, 0.25f * D);                        // short spans (stowed, early payout): small curl
             float taper = Mathf.Max(curlPitch * 0.8f, 1e-3f);   // 0.24 m at 1:1, scales with the part
+            EnsureUmbilicalNoise();
             for (int i = 0; i < UmbPoints; i++)
             {
                 float s = i / (float)(UmbPoints - 1);
                 float fromRover = D * (1 - s);
                 float e = Mathf.SmoothStep(0, 1, Mathf.Clamp01(D * s / taper)) * Mathf.SmoothStep(0, 1, Mathf.Clamp01(fromRover / taper));
-                // irregular curls: radius and phase wander along the cable (fixed along it, so they do not flicker)
-                float q = fromRover / Mathf.Max(curlPitch, 0.01f);
-                float rr = r * e * (0.7f + 0.6f * Mathf.PerlinNoise(q * 0.5f, 0.37f));
-                float ph = k * fromRover + 1.5f * (Mathf.PerlinNoise(q * 0.27f, 4.1f) - 0.5f);
+                // irregular curls: radius and phase wander along the cable (fixed along it, so they
+                // do not flicker); hotspot 9 reads the tabulated noise instead of calling PerlinNoise
+                float rr = r * e * UmbNoiseAt(umbNoiseR, fromRover);
+                float ph = k * fromRover + UmbNoiseAt(umbNoisePh, fromRover);
                 umbLine.SetPosition(i, a + d * s + (u * Mathf.Cos(ph) + v * Mathf.Sin(ph)) * rr);
             }
         }
@@ -547,15 +630,18 @@ namespace MSLSkyCrane
 
         public void FixedUpdate()
         {
-            if (!HighLogic.LoadedSceneIsFlight) return;
-            if (pending && rover != null && rover.vessel != vessel && rover.rb != null)
+            if (!HighLogic.LoadedSceneIsFlight || vessel == null || vessel.packed) return;
+            if (pending)
             {
-                pending = false;
+                if (exit == null) exit = part.FindModelTransform(exitTransform);
+                if (rover == null && roverFlightID != 0) rover = FlightGlobals.FindPartByID(roverFlightID);
+                if (exit == null || rover == null || rover.vessel == null || rover.vessel == vessel || rover.vessel.packed ||
+                    rover.rb == null || part.rb == null) return;
                 MakeJoints();
             }
             if (!lowering) return;
             if (rover == null || rover.rb == null || part.rb == null) { Cut(); return; }
-            float L = Mathf.Min(bridleLength, startLength + payoutRate * (Time.time - startTime));
+            float L = Mathf.Min(bridleLength, payout + payoutRate * Time.fixedDeltaTime);
             payout = L;
             tension = 0;
             for (int i = 0; i < joints.Count; i++)

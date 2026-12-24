@@ -39,7 +39,6 @@ namespace MSLAeroshell
         [KSPField(isPersistant = true)] public double heatShieldUT = -1;
 
         PartModule realChute;
-        System.Reflection.FieldInfo realChuteDeployed;
         ModuleMSLParachute fallbackChute;
         ModuleMSLEntryGuidance guidance;
         int settleFrames;       // physics frames since the vessel was last unpacked
@@ -69,8 +68,11 @@ namespace MSLAeroshell
                     sep.Fields["ejectionForcePercent"].group = new BasePAWGroup(Group, Text(GroupName), false);
             }
             BuildWaitTexts();
+            if (HighLogic.LoadedSceneIsFlight) GameEvents.onPartDeCouple.Add(OnDecouple);
             status = autoEDL ? waitMortar : Text("#MSL_Aeroshell_UI_off");
         }
+
+        void OnDestroy() { GameEvents.onPartDeCouple.Remove(OnDecouple); }
 
         // The EDL step stays off the part menu: the toolbar status window lists the steps.
 
@@ -78,31 +80,30 @@ namespace MSLAeroshell
         // (the part can be missing, or gone after a collision).
         Part chutePart;
         int chutePartCount = -1;
+        bool chuteOutCached;
         void FindChute()
         {
             chutePartCount = vessel != null ? vessel.parts.Count : -1;
+            chuteOutCached = false;
             chutePart = MSL.Modules.ChutePart(part);
             realChute = MSL.Modules.Named(chutePart, "RealChuteModule");
-            realChuteDeployed = realChute != null ? realChute.GetType().GetField("oneWasDeployed") : null;
             fallbackChute = chutePart != null ? chutePart.FindModuleImplementing<ModuleMSLParachute>() : null;
             chuteLid = chutePart != null ? chutePart.FindModelTransform(lidName) : null;
         }
 
-        bool ChuteOut()
+        internal bool ChuteOut()
         {
             if (vessel != null && vessel.parts.Count != chutePartCount) FindChute();
-            if (fallbackChute != null) return fallbackChute.oneWasDeployed;
-            return realChute != null && realChuteDeployed != null && (bool)realChuteDeployed.GetValue(realChute);
+            return chuteOutCached || (chuteOutCached = ModuleMSLParachute.IsOut(chutePart));
         }
 
         // The game's Mach (FAR's when installed); while that is still 0 after a load, from the vessel's speed of
         // sound; 0 (unknown) until the air data is valid
-        double Mach()
+        internal static double Mach(Vessel v)
         {
-            if (vessel.atmDensity <= 0) return 0;
-            if (vessel.mach > 0) return vessel.mach;
-            double a = vessel.speedOfSound;
-            return a > 1 ? vessel.srfSpeed / a : 0;
+            if (v.atmDensity <= 0) return 0;
+            if (v.mach > 0) return v.mach;
+            return v.speedOfSound > 1 ? v.srfSpeed / v.speedOfSound : 0;
         }
 
         bool FireMortar()
@@ -114,7 +115,7 @@ namespace MSLAeroshell
             // the canopy holds the attitude now; RCS and SAS would only fight it (as on MSL, RCS off under the chute)
             vessel.ActionGroups.SetGroup(KSPActionGroup.SAS, false);
             vessel.ActionGroups.SetGroup(KSPActionGroup.RCS, false);
-            Log("mortar fire: v={0:F1} m/s, Mach {1:F2} (vessel.mach {2:F2}), alt {3:F0} m", vessel.srfSpeed, Mach(), vessel.mach, vessel.altitude);
+            Log("mortar fire: v={0:F1} m/s, Mach {1:F2} (vessel.mach {2:F2}), alt {3:F0} m", vessel.srfSpeed, Mach(vessel), vessel.mach, vessel.altitude);
             return true;
         }
 
@@ -132,29 +133,28 @@ namespace MSLAeroshell
         }
 
         // The descent stage on the payload node, or the first part below it that carries the powered-descent module.
-        PartModule PoweredDescent(Part payload, out Part stage)
+        PartModule PoweredDescent(Part payload)
         {
-            stage = null;
-            if (payload == null) return null;
             var scan = new System.Collections.Generic.List<Part> { payload };
             for (int i = 0; i < scan.Count && i < 64; i++)
             {
                 PartModule m = MSL.Modules.Named(scan[i], poweredDescentModule);
-                if (m != null) { stage = scan[i]; return m; }
+                if (m != null) return m;
                 scan.AddRange(scan[i].children);
             }
             return null;
         }
 
-        void SeparateBackshell(Part payload)
+        // KSP fires this before unlinking the child, for staging, actions, both menus and automatic EDL.
+        void OnDecouple(Part child)
         {
-            Part stage;
-            PartModule pd = PoweredDescent(payload, out stage);
-            if (pd != null && pd.Events["ArmAutoLanding"] != null) pd.Events["ArmAutoLanding"].Invoke();
-            ModuleDecouple d = Decoupler(part, payloadNode);
-            if (d == null || d.isDecoupled) return;
-            Log("backshell separation: agl {0:F0} m, v={1:F1} m/s; powered descent {2}", vessel.radarAltitude, vessel.srfSpeed, pd != null ? "armed" : "not found");
-            d.Decouple();
+            if (!autoEDL || child == null || part == null || child.vessel != vessel) return;
+            Part payload = Attached(payloadNode);
+            if (payload == null || !(child == payload && child.parent == part || child == part && child.parent == payload)) return;
+            PartModule pd = PoweredDescent(payload);
+            bool air = vessel.atmDensity > 0;       // separated by hand in space: no landing burn
+            if (air && pd != null && pd.Events["ArmAutoLanding"] != null) pd.Events["ArmAutoLanding"].Invoke();
+            Log("backshell separation: agl {0:F0} m, v={1:F1} m/s; powered descent {2}", vessel.radarAltitude, vessel.srfSpeed, pd == null ? "not found" : air ? "armed" : "not armed (no air)");
         }
 
         void Log(string fmt, params object[] a)
@@ -172,9 +172,8 @@ namespace MSLAeroshell
         bool chuteKnown, chuteWasOut;
         float inflateAt = -1;
 
-        void ChuteSounds()
+        void ChuteSounds(bool chute)
         {
-            bool chute = ChuteOut();
             if (chuteLid != null) chute = !chuteLid.gameObject.activeSelf;
             if (chuteKnown && chute && !chuteWasOut)
             {
@@ -195,14 +194,16 @@ namespace MSLAeroshell
         public void FixedUpdate()
         {
             if (!HighLogic.LoadedSceneIsFlight || vessel == null) return;
-            if (!vessel.packed) ChuteSounds();
+            bool chuteOut = !vessel.packed && ChuteOut();
+            if (!vessel.packed) ChuteSounds(chuteOut);
             if (!autoEDL) { status = Text("#MSL_Aeroshell_UI_off"); return; }
             if (vessel.packed) { settleFrames = 0; return; }
             // after a load / unpack vessel.mach is 0 for a few frames while density is not: judge only on settled air data.
             if (settleFrames < 25) { settleFrames++; return; }
-            double mach = Mach();
+            double mach = Mach(vessel);
             double now = Planetarium.GetUniversalTime();
-            bool chute = ChuteOut();
+            // the chute part torn off after the mortar fired: carry on with the heat shield and backshell
+            bool chute = chuteOut || (mortarUT >= 0 && chutePart == null);
             if (chute && mortarUT < 0) mortarUT = now;              // fired by hand or by RealChute itself
             Part shield = Attached(heatShieldNode);
             if (shield == null && mortarUT >= 0 && heatShieldUT < 0) heatShieldUT = now;
@@ -244,7 +245,10 @@ namespace MSLAeroshell
             }
             status = waitBackshell;
             if (inAir && now - heatShieldUT >= backshellDelay && vessel.radarAltitude > 0 && vessel.radarAltitude <= backshellAgl)
-                SeparateBackshell(payload);
+            {
+                ModuleDecouple d = Decoupler(part, payloadNode);
+                if (d != null && !d.isDecoupled) d.Decouple();
+            }
         }
 
         public override string GetInfo()

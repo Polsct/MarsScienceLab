@@ -1,13 +1,13 @@
 // Install check, shown once in the main menu when something is missing or misplaced: ModuleManager or Textures
 // Unlimited not loaded, MSLSkyCrane.dll / MSLCuriosity.dll not loaded, mod not in GameData/MarsScienceLab,
-// folders of older versions still present, or KSP not 1.12. Only lists problems; the log gets the same lines.
+// folders of older versions still present, Reflection Refresh off, or KSP not 1.12. Only lists problems; the log gets the same lines.
 using System;
 using System.Collections.Generic;
 using System.IO;
 using KSP.Localization;
 using UnityEngine;
 
-[assembly: KSPAssembly("MSLAeroshell", 1, 0)]
+[assembly: KSPAssembly("MSLAeroshell", 1, 1)]
 
 namespace MSLAeroshell
 {
@@ -30,20 +30,14 @@ namespace MSLAeroshell
                 Localizer.Format("#MSL_Aeroshell_UI_Dep_ok"), false, HighLogic.UISkin);
         }
 
-        static bool Loaded(string assemblyName)
-        {
-            foreach (AssemblyLoader.LoadedAssembly a in AssemblyLoader.loadedAssemblies)
-                if (a.assembly != null && string.Equals(a.assembly.GetName().Name, assemblyName, StringComparison.OrdinalIgnoreCase))
-                    return true;
-            return false;
-        }
-
         static void Collect(List<string> problems)
         {
-            if (!Loaded("ModuleManager")) problems.Add(Localizer.Format("#MSL_Aeroshell_UI_Dep_mm"));
-            if (!Loaded("TexturesUnlimited")) problems.Add(Localizer.Format("#MSL_Aeroshell_UI_Dep_tu"));
-            foreach (string dll in new[] { "MSLSkyCrane", "MSLCuriosity" })
-                if (!Loaded(dll)) problems.Add(Localizer.Format("#MSL_Aeroshell_UI_Dep_dll", dll + ".dll"));
+            if (!MSL.Modules.Loaded("ModuleManager")) problems.Add(Localizer.Format("#MSL_Aeroshell_UI_Dep_mm"));
+            if (!MSL.Modules.Loaded("TexturesUnlimited")) problems.Add(Localizer.Format("#MSL_Aeroshell_UI_Dep_tu"));
+            // TU/Metallic metal has no diffuse colour: with KSP's reflection probe off the Sky Crane renders black
+            else if (GameSettings.REFLECTION_PROBE_REFRESH_MODE == 0) problems.Add(Localizer.Format("#MSL_Aeroshell_UI_Dep_reflection"));
+            foreach (string dll in new[] { "MSLSkyCrane", "MSLCuriosity", "MSLPerseverance" })
+                if (!MSL.Modules.Loaded(dll)) problems.Add(Localizer.Format("#MSL_Aeroshell_UI_Dep_dll", dll + ".dll"));
 
             string gameData = Path.GetFullPath(Path.Combine(KSPUtil.ApplicationRootPath, "GameData"));
             string here = Path.GetDirectoryName(typeof(MSLDependencyCheck).Assembly.Location);   // .../Plugins

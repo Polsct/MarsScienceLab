@@ -32,8 +32,8 @@ namespace MSLAeroshell
         [KSPField(isPersistant = true)] public double deployUT = -1;
         // Part menu group "Parachute", shared with ModuleMSLParachuteMessage; UpdateMenu shows the one button that applies.
         const string Group = "mslChute", GroupName = "#MSL_Aeroshell_UI_grp_Parachute";
-        [KSPField(guiActive = true, guiActiveEditor= false, guiName = "#MSL_Aeroshell_UI_Chute_status", groupName = Group, groupDisplayName = GroupName)] public string status = "";
-        [KSPField(guiActive = true, guiActiveEditor= false, guiName = "#MSL_Aeroshell_UI_Drag", guiUnits = " kN", guiFormat = "F1", groupName = Group, groupDisplayName = GroupName)] public float dragKN;
+        [KSPField(guiActive = true, guiActiveEditor = false, guiName = "#MSL_Aeroshell_UI_Chute_status", groupName = Group, groupDisplayName = GroupName)] public string status = "";
+        [KSPField(guiActive = true, guiActiveEditor = false, guiName = "#MSL_Aeroshell_UI_Drag", guiUnits = " kN", guiFormat = "F1", groupName = Group, groupDisplayName = GroupName)] public float dragKN;
 
         Transform canopy, cap;
         Animation[] animators;
@@ -41,6 +41,17 @@ namespace MSLAeroshell
 
         public bool Deployed { get { return chuteState == "PREDEPLOYED" || chuteState == "DEPLOYED"; } }
         public bool oneWasDeployed { get { return Deployed || chuteState == "CUT"; } }   // same name as RealChute's field
+
+        // The canopy of this parachute part (MSL.Modules.ChutePart) is or was out: this module, else RealChute's
+        internal static bool IsOut(Part chute)
+        {
+            if (chute == null) return false;
+            ModuleMSLParachute own = chute.FindModuleImplementing<ModuleMSLParachute>();
+            if (own != null) return own.oneWasDeployed;
+            PartModule real = MSL.Modules.Named(chute, "RealChuteModule");
+            System.Reflection.FieldInfo f = real != null ? real.GetType().GetField("oneWasDeployed") : null;
+            return f != null && (bool)f.GetValue(real);
+        }
 
         public override void OnLoad(ConfigNode node)
         {

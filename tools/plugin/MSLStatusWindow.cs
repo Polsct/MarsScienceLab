@@ -34,6 +34,7 @@ namespace MSLAeroshell
 
         ApplicationLauncherButton button;
         Texture2D icon;
+        bool ownIcon;
         bool uiHidden;
         int windowId;
         float nextSample;
@@ -43,13 +44,14 @@ namespace MSLAeroshell
         Vessel active;
         ModuleMSLEDLSequencer seq;
         ModuleMSLEntryGuidance guidance;
-        ModuleMSLParachute fallbackChute;
-        PartModule realChute, descent, bridle, rig;
+        PartModule descent, bridle, rig;
         Vessel descentVessel, roverVessel;
         bool cruiseOn, chuteOut, shieldOn, payloadOn;
         // RCS switched here, not in the part menus: cruise REA clusters, Sky Crane RCS pairs
         readonly List<ModuleRCS> cruiseRcs = new List<ModuleRCS>(), craneRcs = new List<ModuleRCS>();
-        string descentPhase = "";
+        string descentPhase = "", descentStatus = "", bridleStatus = "", rigStatus = "";
+        bool bridleLowering, rigStowed, rigDeploying;
+        double bridlePayout, bridleTension, rigMaxSpeed;
         // sampled here, not per OnGUI pass
         ModuleDecouple backshellSep;
         double propAmount, propMax, ec, ecMax;
@@ -135,6 +137,11 @@ namespace MSLAeroshell
             GameEvents.onShowUI.Remove(ShowUI);
             RemoveButton(GameScenes.FLIGHT);
             ReleaseTyping();
+            // a new window comes with every flight scene: its own textures go with it (not the GameDatabase icon)
+            if (ownIcon && icon != null) Destroy(icon);
+            if (barDone != null) Destroy(barDone);
+            if (barCurrent != null) Destroy(barCurrent);
+            if (barPending != null) Destroy(barPending);
         }
 
         void HideUI() { uiHidden = true; }
@@ -143,8 +150,8 @@ namespace MSLAeroshell
         void AddButton()
         {
             if (button != null || ApplicationLauncher.Instance == null) return;
-            icon = GameDatabase.Instance.GetTexture(IconUrl, false);
-            if (icon == null) { icon = new Texture2D(38, 38); icon.SetPixels(new Color[38 * 38]); icon.Apply(); }
+            if (icon == null) icon = GameDatabase.Instance.GetTexture(IconUrl, false);
+            if (icon == null) { icon = new Texture2D(38, 38); icon.SetPixels(new Color[38 * 38]); icon.Apply(); ownIcon = true; }
             button = ApplicationLauncher.Instance.AddModApplication(
                 delegate { visible = true; }, delegate { visible = false; }, null, null, null, null,
                 ApplicationLauncher.AppScenes.FLIGHT | ApplicationLauncher.AppScenes.MAPVIEW, icon);
@@ -160,15 +167,29 @@ namespace MSLAeroshell
 
         // ---------------------------------------------------------------- reading the modules
 
+        static readonly Dictionary<string, object> memberCache = new Dictionary<string, object>();
         static object Get(PartModule m, string name)
         {
             if (m == null) return null;
             BaseField f = m.Fields[name];
             if (f != null) return f.GetValue(m);
-            System.Reflection.FieldInfo fi = m.GetType().GetField(name);
-            if (fi != null) return fi.GetValue(m);
-            System.Reflection.PropertyInfo pi = m.GetType().GetProperty(name);
-            return pi != null && pi.GetIndexParameters().Length == 0 ? pi.GetValue(m, null) : null;
+            Type t = m.GetType();
+            string key = t.FullName + "." + name;
+            object member;
+            if (!memberCache.TryGetValue(key, out member))
+            {
+                System.Reflection.FieldInfo fi = t.GetField(name);
+                if (fi != null) member = fi;
+                else
+                {
+                    System.Reflection.PropertyInfo pi = t.GetProperty(name);
+                    member = pi != null && pi.GetIndexParameters().Length == 0 ? (object)pi : null;
+                }
+                memberCache[key] = member;
+            }
+            if (member is System.Reflection.FieldInfo) return ((System.Reflection.FieldInfo)member).GetValue(m);
+            if (member is System.Reflection.PropertyInfo) return ((System.Reflection.PropertyInfo)member).GetValue(m, null);
+            return null;
         }
         static string Str(PartModule m, string name) { object o = Get(m, name); return o != null ? o.ToString() : ""; }
         static bool Flag(PartModule m, string name) { object o = Get(m, name); return o is bool && (bool)o; }
@@ -251,7 +272,7 @@ namespace MSLAeroshell
         void Sample()
         {
             active = FlightGlobals.ActiveVessel;
-            seq = null; guidance = null; fallbackChute = null; realChute = null;
+            seq = null; guidance = null;
             descent = bridle = rig = null; descentVessel = roverVessel = null;
             if (active == null) { step = -1; return; }
             double now = Planetarium.GetUniversalTime();
@@ -266,6 +287,15 @@ namespace MSLAeroshell
             CollectRcs(active);
             if (descentVessel != null && descentVessel != active) CollectRcs(descentVessel);
             descentPhase = descent != null ? Str(descent, "phase") : "";
+            descentStatus = descent != null ? Str(descent, "status") : "";
+            bridleLowering = bridle != null && Flag(bridle, "lowering");
+            bridlePayout = bridle != null ? Num(bridle, "payout") : 0;
+            bridleTension = bridle != null ? Num(bridle, "tension") : 0;
+            bridleStatus = bridle != null ? Str(bridle, "status") : "";
+            rigStatus = rig != null ? Str(rig, "status") : "";
+            rigStowed = rig != null && Flag(rig, "stowed");
+            rigDeploying = rig != null && Flag(rig, "MobilityDeploying");
+            rigMaxSpeed = rig != null ? Num(rig, "maxSpeed") : 0;
             inAir = active.atmDensity > 0 && active.dynamicPressurekPa >= .01;
             propAmount = propMax = 0;
             if (descent != null) Propellant(descent.part, out propAmount, out propMax);
@@ -276,10 +306,7 @@ namespace MSLAeroshell
             backshellSep = null;
             if (seq != null)
             {
-                Part chutePart = MSL.Modules.ChutePart(seq.part);
-                fallbackChute = chutePart != null ? chutePart.FindModuleImplementing<ModuleMSLParachute>() : null;
-                realChute = MSL.Modules.Named(chutePart, "RealChuteModule");
-                chuteOut = fallbackChute != null ? fallbackChute.oneWasDeployed : Flag(realChute, "oneWasDeployed");
+                chuteOut = ModuleMSLParachute.IsOut(MSL.Modules.ChutePart(seq.part));
                 shieldOn = Attached(seq.part, seq.heatShieldNode);
                 payloadOn = Attached(seq.part, seq.payloadNode);
                 foreach (ModuleDecouple d in seq.part.FindModulesImplementing<ModuleDecouple>())
@@ -327,19 +354,11 @@ namespace MSLAeroshell
             Countdown(now);
         }
 
-        // the game's Mach (FAR's when installed), else from the speed of sound; 0 = no air data (as the sequencer)
-        static double MachOf(Vessel v)
-        {
-            if (v.atmDensity <= 0) return 0;
-            if (v.mach > 0) return v.mach;
-            return v.speedOfSound > 1 ? v.srfSpeed / v.speedOfSound : 0;
-        }
-
         // deceleration (m/s per s) and Mach drop rate (per s) over game time, smoothed over about a second; a pause
         // keeps them, a gap (load, vessel switch, rails warp) starts them again
         void SampleRates(double now)
         {
-            double mach = MachOf(active), dt = now - rateUT;
+            double mach = ModuleMSLEDLSequencer.Mach(active), dt = now - rateUT;
             if (dt == 0) return;
             if (rateUT < 0 || dt < 0 || dt > 5 || mach <= 0 || active.packed)
             {
@@ -367,7 +386,7 @@ namespace MSLAeroshell
         {
             countdownStep = -1;
             if (seq == null || !seq.autoEDL || !payloadOn || active.LandedOrSplashed) return;
-            double mach = MachOf(active), t;
+            double mach = ModuleMSLEDLSequencer.Mach(active), t;
             int k;
             if (!chuteOut)
             {
@@ -487,8 +506,8 @@ namespace MSLAeroshell
                 if (guidance != null && !reached[Parachute]
                     && Section(ref showGuidance, true, "#MSL_Aeroshell_UI_grp_Guidance", guidance.guidanceEnabled ? guidance.rangeKm.ToString("F1") + " km" : ""))
                     DrawGuidance();
-                if (descent != null && Section(ref showDescent, DescentMatters(), "#MSL_Aeroshell_UI_Win_sec_descent", Str(descent, "status"))) DrawDescent();
-                if (rig != null && Section(ref showRover, RoverMatters(), "#MSL_Aeroshell_UI_Win_sec_rover", Str(rig, "status"))) DrawRover();
+                if (descent != null && Section(ref showDescent, DescentMatters(), "#MSL_Aeroshell_UI_Win_sec_descent", descentStatus)) DrawDescent();
+                if (rig != null && Section(ref showRover, RoverMatters(), "#MSL_Aeroshell_UI_Win_sec_rover", rigStatus)) DrawRover();
             }
             Section(ref showSettings, "#MSL_Aeroshell_UI_Win_sec_settings", showSettings ? "" : "   " + (scale * 100).ToString("F0") + " %");
             if (showSettings) DrawSettings();
@@ -654,8 +673,7 @@ namespace MSLAeroshell
             // Mach and q once there is air to speak of (not 0.00 kPa at the top of the atmosphere)
             if (inAir)
             {
-                double mach = v.mach > 0 ? v.mach : v.speedOfSound > 1 ? v.srfSpeed / v.speedOfSound : 0;
-                Pair("#MSL_Aeroshell_UI_Win_mach", mach.ToString("F2"), "#MSL_Aeroshell_UI_Win_dynamic_pressure", v.dynamicPressurekPa.ToString("F2") + " kPa");
+                Pair("#MSL_Aeroshell_UI_Win_mach", ModuleMSLEDLSequencer.Mach(v).ToString("F2"), "#MSL_Aeroshell_UI_Win_dynamic_pressure", v.dynamicPressurekPa.ToString("F2") + " kPa");
             }
             if (cruiseRcs.Count > 0 || craneRcs.Count > 0)
             {
@@ -693,7 +711,7 @@ namespace MSLAeroshell
             if (g.guidanceEnabled)
             {
                 Pair("#MSL_Aeroshell_UI_Win_range", g.rangeKm.ToString("F1") + " km",
-                    "#MSL_Aeroshell_UI_Win_predicted_miss", (g.predictedKm - g.rangeKm).ToString("+0.0;-0.0") + " km");
+                    "#MSL_Aeroshell_UI_Win_predicted_miss", (g.predictedKm + g.terminalRange / 1000f - g.rangeKm).ToString("+0.0;-0.0") + " km");
                 Pair("#MSL_Aeroshell_UI_Win_bank_command", g.bankCommand.ToString("F0") + "°", "#MSL_Aeroshell_UI_Win_bank", g.measuredBank.ToString("F0") + "°");
             }
             if (flying)
@@ -770,19 +788,19 @@ namespace MSLAeroshell
         {
             bool apart = descentVessel != null && descentVessel != active;
             string prop = propMax > 0 ? (100 * propAmount / propMax).ToString("F0") + " %" : "";
-            if (prop != "") Pair("#MSL_Aeroshell_UI_Win_phase", Str(descent, "status"), "#MSL_Aeroshell_UI_Win_propellant", prop);
-            else RowKey("#MSL_Aeroshell_UI_Win_phase", Str(descent, "status"));
+            if (prop != "") Pair("#MSL_Aeroshell_UI_Win_phase", descentStatus, "#MSL_Aeroshell_UI_Win_propellant", prop);
+            else RowKey("#MSL_Aeroshell_UI_Win_phase", descentStatus);
             // on the active vessel its radar altitude is the flight one; flying apart, where it is
             if (apart)
                 Pair("#MSL_Aeroshell_UI_Win_stage_agl", Distance(descentVessel.radarAltitude),
                     "#MSL_Aeroshell_UI_Win_stage_distance", Distance(Vector3d.Distance(descentVessel.CoMD, active.CoMD)));
-            if (bridle != null && (Flag(bridle, "lowering") || Num(bridle, "payout") > 0))
+            if (bridle != null && (bridleLowering || bridlePayout > 0))
             {
                 // lowering: length and load; after that its state says it all
-                if (Flag(bridle, "lowering"))
-                    Pair("#MSL_Aeroshell_UI_Win_bridle_out", Num(bridle, "payout").ToString("F1") + " m",
-                        "#MSL_Aeroshell_UI_Win_bridle_tension", Num(bridle, "tension").ToString("F1") + " kN");
-                else RowKey("#MSL_Aeroshell_UI_Win_bridle", Str(bridle, "status"));
+                if (bridleLowering)
+                    Pair("#MSL_Aeroshell_UI_Win_bridle_out", bridlePayout.ToString("F1") + " m",
+                        "#MSL_Aeroshell_UI_Win_bridle_tension", bridleTension.ToString("F1") + " kN");
+                else RowKey("#MSL_Aeroshell_UI_Win_bridle", bridleStatus);
             }
             GUILayout.BeginHorizontal();
             // auto EDL arms the landing itself at backshell separation
@@ -816,15 +834,15 @@ namespace MSLAeroshell
         void DrawRover()
         {
             Vessel v = roverVessel;
-            bool stowed = Flag(rig, "stowed"), deploying = Flag(rig, "MobilityDeploying");
-            RowKey("#MSL_Aeroshell_UI_Win_rig", Str(rig, "status"));
+            bool stowed = rigStowed, deploying = rigDeploying;
+            RowKey("#MSL_Aeroshell_UI_Win_rig", rigStatus);
             string mobility = T(stowed ? (deploying ? "#MSL_Aeroshell_UI_Win_mobility_deploying" : "#MSL_Aeroshell_UI_Win_mobility_stowed")
                 : "#MSL_Aeroshell_UI_Win_mobility_deployed");
             if (ecMax > 0) Pair("#MSL_Aeroshell_UI_Win_mobility", mobility, "#MSL_Aeroshell_UI_Win_electric_charge", (100 * ec / ecMax).ToString("F0") + " %");
             else RowKey("#MSL_Aeroshell_UI_Win_mobility", mobility);
             if (v != null && v.LandedOrSplashed)
             {
-                string speed = v.srfSpeed.ToString("F2") + " / " + Num(rig, "maxSpeed").ToString("F2") + " m/s";
+                string speed = v.srfSpeed.ToString("F2") + " / " + rigMaxSpeed.ToString("F2") + " m/s";
                 if (!float.IsNaN(targetLat))
                 {
                     Vector3d t = v.mainBody.GetWorldSurfacePosition(targetLat, targetLon, 0) - v.mainBody.position;
