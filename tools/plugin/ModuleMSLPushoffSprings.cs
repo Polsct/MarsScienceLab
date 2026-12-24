@@ -3,7 +3,6 @@
 // zero over the stroke, so a turning stack gets an uneven push rather than one centred impulse.
 // [GAME] springForce and stroke give ~0.4 m/s between cruise stage and entry vehicle.
 using System;
-using System.Globalization;
 using UnityEngine;
 
 namespace MSLAeroshell
@@ -31,7 +30,7 @@ namespace MSLAeroshell
             tip = new Vector3[a.Length];
             for (int i = 0; i < a.Length; i++)
             {
-                float az = float.Parse(a[i].Trim(), CultureInfo.InvariantCulture) * Mathf.Deg2Rad;
+                float az = MSL.Modules.Number(a[i]) * Mathf.Deg2Rad;
                 tip[i] = new Vector3(radius * Mathf.Cos(az), height, radius * Mathf.Sin(az)) * s;
             }
         }
@@ -58,6 +57,7 @@ namespace MSLAeroshell
             }
             if (mate == null || mate.vessel == null || mate.vessel.packed) { released = true; return; }
             float len = stroke * part.rescaleFactor, percent = 1f;
+            if (len <= 0f) { released = true; return; }
             ModuleDecouple sep = part.FindModuleImplementing<ModuleDecouple>();
             if (sep != null) percent = sep.ejectionForcePercent / 100f;   // the decoupler's VAB slider scales the springs
             Vector3 up = part.transform.up;

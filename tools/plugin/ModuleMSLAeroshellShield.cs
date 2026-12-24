@@ -1,6 +1,6 @@
 // Closed aeroshell payload shielding through the stock cargo-bay contract, recomputed on load/unpack and attachment
 // changes; the payload is exposed as soon as either shell separates. While closed, every payload mesh leaves the
-// re-entry FX layer; with hideEnclosedPayload (off by default) the ones wholly inside the shell are not drawn at all.
+// re-entry FX layer, so no payload flame shows through the closed shell.
 using System.Collections.Generic;
 using UnityEngine;
 
@@ -13,48 +13,21 @@ namespace MSLAeroshell
         [KSPField] public float maxPayloadRadius = 2.1f;
         [KSPField] public float minPayloadY = -1.33f;
         [KSPField] public float maxPayloadY = 0.55f;
-        [KSPField] public bool hideEnclosedPayload = false;
-        [KSPField] public bool enclosedNoFlame = true;
-        // While the shell is closed the flame proxy draws the whole capsule's flames, and every payload mesh leaves the FX
-        // layer, not only the wholly enclosed ones, so no payload flame shows through the closed shell.
-        [KSPField] public bool allPayloadNoFlame = true;
-        // Backshell OML in this part's frame (y = 0 at the seal) and the inset a mesh must keep to count as enclosed (shell
-        // thickness plus clearance, so RCS heads in their holes stay drawn). The heat shield side needs no margin.
-        [KSPField] public float sealRadius = 2.2248f;
-        [KSPField] public float hipY = -0.9049f;
-        [KSPField] public float hipRadius = 1.5429f;
-        [KSPField] public float bipY = -1.3585f;
-        [KSPField] public float bipRadius = 0.788f;
-        [KSPField] public float forebodyCone = 70f;
-        [KSPField] public float wallMargin = 0.06f;
-        // Inner face of the heat shield, 0.107 m forward of its OML line; payload may come this far forward, as a fraction
-        // of the seal radius.
-        [KSPField] public float forebodyInset = 0.04f;
+        [KSPField] public float sealRadius = 2.2248f;   // backshell OML at the seal, y = 0 in this part's frame
         // Shell layers under the TPS: moved to a layer the flight camera draws and the FX cameras do not, or the stock FX
         // draws a second, brighter flame cone inside the outer one.
         [KSPField] public string noFlameMeshes = "HS_Struct_Sandwich,HS_Inner_ThermalBlanket,HS_MEDLI_Harness,HS_Frame_ShoulderCloseoutRing,HS_Interface_SeparationRing,BS_Struct_Sandwich,BS_BIP_Plate_Al,BS_Interface_SeparationRing,BS_TPS_SLA561V,BS_BIP_TPS_AcusilII,BS_PCC_BaseFastenerPorts,BS_PCC_Closeout_Covers,BS_PCC_TLGA_Fasteners,BS_PCC_Lid_TPS_AcusilII,BS_PCC_Lid_InnerFacesheet,BS_PCC_Lid_Fasteners,BS_Mortar_Canister,BS_Mortar_Breech,BS_Mortar_Initiators";
         // Child parts searched for noFlameMeshes too (PCC lid and mortar), and the entry balance masses while the flame
         // proxy stands in for the shell.
         [KSPField] public string noFlameChildParts = "MSL.AS.Parachute,MSL.EBMD";
-        // Payload meshes that poke through the backshell holes (Sky Crane RCS heads) stay drawn, so they drew flames on
-        // the shell. While the shell is closed they leave the FX layer (prefixes); back on layer 0 once it opens.
-        [KSPField] public string noFlamePayloadMeshes = "M_RCS_";
-        readonly List<GameObject> payloadNoFlame = new List<GameObject>();
-        // Firefly builds envelopes from every renderer except layer 1 and ignores forceRenderingOff, so hidden payload also
-        // goes to noFlameLayer and Firefly is asked to rebuild after a layer change.
-        readonly Dictionary<MeshRenderer, int> hiddenLayer = new Dictionary<MeshRenderer, int>();
+        // Payload meshes on noFlameLayer and the layer each came from. Firefly builds envelopes from every renderer except
+        // layer 1 and is asked to rebuild after a layer change.
+        readonly Dictionary<MeshRenderer, int> payloadLayer = new Dictionary<MeshRenderer, int>();
         bool fireflyDirty;
         float nextFirefly;
         [KSPField] public int noFlameLayer = 1;
-        // Inward faces of the TPS skins inside splitRadius move to a child renderer on noFlameLayer, or their flames run
-        // through the interior. Inward = normals pointing at (0, splitCentreY, 0).
-        [KSPField] public string splitFlameMeshes = "HS_TPS_PICA_Shell";
-        // Meshes listed here lose every face inside splitRadius, outward ones too: only the rim band draws flames.
-        [KSPField] public string splitWholeMeshes = "HS_TPS_PICA_Shell";
         Light glow;
         Camera velCam, fxDepthCam;
-        [KSPField] public float splitRadius = 0.93f;
-        [KSPField] public float splitCentreY = -0.35f;
         float nextLayerCheck;
         // Flame proxy: while the heat shield is on, every shell mesh goes to noFlameLayer and one smooth body of revolution
         // (proxyTriangles) stands in for the closed shell on the FX layer, drawn only by the stock FX cameras. Firefly uses
@@ -71,17 +44,7 @@ namespace MSLAeroshell
         [KSPField] public float proxyAftY = -0.2f;
         // proxyAftY when Firefly is installed (Firefly draws the aft band as a flaming ring on the backshell).
         [KSPField] public float proxyAftYFirefly = 0f;
-        static bool? fireflyInstalled;
-        static bool FireflyInstalled()
-        {
-            if (fireflyInstalled == null)
-            {
-                fireflyInstalled = false;
-                foreach (AssemblyLoader.LoadedAssembly a in AssemblyLoader.loadedAssemblies)
-                    if (a.name == "Firefly") { fireflyInstalled = true; break; }
-            }
-            return fireflyInstalled.Value;
-        }
+        static bool FireflyInstalled() { return MSL.Modules.Loaded("Firefly"); }
         // Pockets of the balance masses are left out of the proxy (within proxyPocketRadius of nodes named proxyPocketNodes).
         [KSPField] public string proxyPocketNodes = "ebmd";
         [KSPField] public float proxyPocketRadius = 0.035f;
@@ -96,16 +59,32 @@ namespace MSLAeroshell
         readonly HashSet<Part> wanted = new HashSet<Part>();
         readonly HashSet<Part> visited = new HashSet<Part>();
         readonly Stack<Part> todo = new Stack<Part>();
-        readonly List<MeshRenderer> candidates = new List<MeshRenderer>();
-        readonly List<Mesh> candidateMeshes = new List<Mesh>();
-        readonly Dictionary<MeshRenderer, Matrix4x4> poses = new Dictionary<MeshRenderer, Matrix4x4>();
-        readonly HashSet<MeshRenderer> hidden = new HashSet<MeshRenderer>();
-        readonly HashSet<MeshRenderer> known = new HashSet<MeshRenderer>();
-        readonly List<MeshRenderer> scan = new List<MeshRenderer>();
-        float nextScan;
-        float nextPoseCheck;
-        static readonly Vector3[] corners = new Vector3[8];
-        static readonly List<Vector3> vertices = new List<Vector3>();
+        // Hotspot 6: the protected-membership walk only changes when the vessel topology changes
+        // (attachment, decoupling, off-rails), which the events below already report; the
+        // per-physics-tick Refresh is therefore gated behind this flag instead of recomputing
+        // the branch walk and its HashSet operations every frame.
+        bool refreshDirty = true;
+        // Hotspot 7: name lists split once from the config strings (they were re-split every 2 s
+        // before) and one reusable renderer buffer for the subtree scans that used to allocate an
+        // array per call.
+        List<string> noFlameNames, childPartNames, pocketPrefixes;
+        readonly List<MeshRenderer> layerScan = new List<MeshRenderer>();
+
+        void EnsureNameLists()
+        {
+            if (noFlameNames != null) return;
+            noFlameNames = SplitList(noFlameMeshes);
+            childPartNames = SplitList(noFlameChildParts);
+            pocketPrefixes = SplitList(proxyPocketNodes);
+        }
+
+        static List<string> SplitList(string s)
+        {
+            var r = new List<string>();
+            if (!string.IsNullOrEmpty(s))
+                foreach (string x in s.Split(',')) r.Add(x);
+            return r;
+        }
 
         public bool ClosedAndLocked()
         {
@@ -124,20 +103,26 @@ namespace MSLAeroshell
         public override void OnStart(StartState state)
         {
             base.OnStart(state);
+            EnsureNameLists();
             if (!HighLogic.LoadedSceneIsFlight) return;
             GameEvents.onVesselWasModified.Add(OnModified);
             GameEvents.onVesselGoOffRails.Add(OnModified);
+            // Hotspot 6: a part dying anywhere (heat shield or payload decoupling) can open the
+            // shell or shrink the protected set, so the next tick re-walks the branch.
+            GameEvents.onPartDie.Add(OnAnyPartDie);
             Refresh();
+            refreshDirty = false;
         }
 
-        void OnModified(Vessel v) { if (v == vessel) { Refresh(); nextLayerCheck = 0f; } }
+        void OnModified(Vessel v) { if (v == vessel) { Refresh(); refreshDirty = false; nextLayerCheck = 0f; } }
+
+        // not named OnPartDie: KSP sends the part a message of that name without the argument
+        void OnAnyPartDie(Part p) { refreshDirty = true; }
 
         void FixedUpdate()
         {
             if (!HighLogic.LoadedSceneIsFlight) return;
-            Refresh();
-            if (RenderersChanged()) CollectCandidates();
-            CheckPoses();
+            if (refreshDirty) { Refresh(); refreshDirty = false; }
             NoFlameLayers();
             if (fireflyDirty && Time.unscaledTime >= nextFirefly) FireflyRebuild();
         }
@@ -156,14 +141,14 @@ namespace MSLAeroshell
             if (fxDepthCam == null) { GameObject g = GameObject.Find("FXDepthCamera"); if (g != null) fxDepthCam = g.GetComponent<Camera>(); }
             nextLayerCheck = Time.unscaledTime + 2f;
             PayloadNoFlame();
-            string[] names = noFlameMeshes.Split(',');
-            string[] splits = splitFlameMeshes.Split(',');
+            EnsureNameLists();
+            List<string> names = noFlameNames;
             // the re-entry glow light reaches layer 0 only: let it light the meshes moved off the FX layer
             if (glow == null) { GameObject g = GameObject.Find("reentryGlowLight"); if (g != null) glow = g.GetComponent<Light>(); }
             if (glow != null) glow.cullingMask |= 1 << noFlameLayer;
             AttachNode cap = part.FindAttachNode(heatShieldNode);
             Part hs = cap != null ? cap.attachedPart : null;
-            string[] childParts = noFlameChildParts.Split(',');
+            List<string> childParts = childPartNames;
             bool closed = flameProxy && hs != null && hs.vessel == vessel && hs.partInfo != null && hs.partInfo.name == "MSL.HeatShield";
             if (!closed) DropProxy(names);
             else
@@ -175,7 +160,7 @@ namespace MSLAeroshell
                     GameObject g = proxyMoved[i];
                     Part owner = g != null ? g.GetComponentInParent<Part>() : null;
                     if (g != null && owner != null && owner.vessel == vessel) continue;
-                    if (g != null && g.layer == noFlameLayer && System.Array.IndexOf(names, g.name) < 0) g.layer = 0;
+                    if (g != null && g.layer == noFlameLayer && !names.Contains(g.name)) g.layer = 0;
                     proxyMoved.RemoveAt(i);
                 }
                 if (fxCam == null && FXCamera.Instance != null) fxCam = FXCamera.Instance.GetComponent<Camera>();
@@ -184,24 +169,18 @@ namespace MSLAeroshell
             {
                 Part p = k == -2 ? part : k == -1 ? hs : part.children[k];
                 if (p == null || (k == -1 && (p.partInfo == null || p.partInfo.name != "MSL.HeatShield"))) continue;
-                if (k >= 0 && (p.partInfo == null || System.Array.IndexOf(childParts, p.partInfo.name) < 0)) continue;
-                if (proxy != null)
+                if (k >= 0 && (p.partInfo == null || !childParts.Contains(p.partInfo.name))) continue;
+                // with the proxy, which flames for the whole shell, every mesh of these parts leaves the FX layer
+                // hotspot 7: the subtree scan fills the reusable buffer
+                layerScan.Clear();
+                p.transform.GetComponentsInChildren(true, layerScan);
+                for (int j = 0; j < layerScan.Count; j++)
                 {
-                    // the proxy flames for the whole shell: every mesh of these parts leaves the FX layer
-                    foreach (MeshRenderer mr in p.transform.GetComponentsInChildren<MeshRenderer>(true))
-                        if (mr.gameObject.layer == 0 && mr != proxyRenderer && mr.GetComponent<Collider>() == null &&
-                            mr.GetComponentInParent<Part>() == p)
-                        { mr.gameObject.layer = noFlameLayer; proxyMoved.Add(mr.gameObject); fireflyDirty = true; }
-                    continue;
+                    MeshRenderer mr = layerScan[j];
+                    if (mr.gameObject.layer == 0 && (proxy != null ? mr != proxyRenderer : names.Contains(mr.name)) &&
+                        mr.GetComponent<Collider>() == null && mr.GetComponentInParent<Part>() == p)
+                    { mr.gameObject.layer = noFlameLayer; if (proxy != null) proxyMoved.Add(mr.gameObject); fireflyDirty = true; }
                 }
-                foreach (MeshRenderer mr in p.transform.GetComponentsInChildren<MeshRenderer>(true))
-                    if (mr.gameObject.layer == 0 && System.Array.IndexOf(names, mr.name) >= 0 && mr.GetComponent<Collider>() == null &&
-                        mr.GetComponentInParent<Part>() == p)
-                    { mr.gameObject.layer = noFlameLayer; fireflyDirty = true; }
-                foreach (MeshRenderer mr in p.transform.GetComponentsInChildren<MeshRenderer>(true))
-                    if (mr.gameObject.layer == 0 && System.Array.IndexOf(splits, mr.name) >= 0 && mr.GetComponentInParent<Part>() == p &&
-                        mr.transform.Find(mr.name + "_inner") == null)
-                    { SplitInward(mr); fireflyDirty = true; }
             }
         }
 
@@ -210,8 +189,11 @@ namespace MSLAeroshell
             Mesh mesh = ProxyMesh();
             if (mesh == null) { flameProxy = false; return; }
             Material mat = null;
-            foreach (MeshRenderer mr in part.transform.GetComponentsInChildren<MeshRenderer>(true))
-                if (mr.sharedMaterial != null && mr.GetComponentInParent<Part>() == part) { mat = mr.sharedMaterial; break; }
+            layerScan.Clear();
+            part.transform.GetComponentsInChildren(true, layerScan);
+            for (int j = 0; j < layerScan.Count && mat == null; j++)
+                if (layerScan[j].sharedMaterial != null && layerScan[j].GetComponentInParent<Part>() == part)
+                    mat = layerScan[j].sharedMaterial;
             if (mat == null) { flameProxy = false; return; }
             Transform model = part.transform.Find("model");
             if (model == null) model = part.transform;
@@ -245,7 +227,7 @@ namespace MSLAeroshell
 
         // Heat shield gone (or proxy switched off): shell meshes return to the FX layer, except the ones the
         // name lists keep off it.
-        void DropProxy(string[] keep)
+        void DropProxy(List<string> keep)
         {
             if (proxy == null && proxyMoved.Count == 0) return;
             Camera.onPreCull -= ProxyPreCull;
@@ -262,7 +244,7 @@ namespace MSLAeroshell
             proxy = null;
             proxyRenderer = null;
             foreach (GameObject g in proxyMoved)
-                if (g != null && g.layer == noFlameLayer && (keep == null || System.Array.IndexOf(keep, g.name) < 0)) g.layer = 0;
+                if (g != null && g.layer == noFlameLayer && (keep == null || !keep.Contains(g.name))) g.layer = 0;
             proxyMoved.Clear();
             fireflyDirty = true;
         }
@@ -363,7 +345,8 @@ namespace MSLAeroshell
         void CutPockets(List<Vector3> verts, List<int> tris)
         {
             if (proxyPocketNodes.Length == 0 || proxyPocketRadius <= 0f) return;
-            string[] prefixes = proxyPocketNodes.Split(',');
+            EnsureNameLists();
+            List<string> prefixes = pocketPrefixes;
             float rad = proxyPocketRadius * sealRadius;
             int cut = 0, pockets = 0;
             foreach (AttachNode node in part.attachNodes)
@@ -411,78 +394,34 @@ namespace MSLAeroshell
             return a + ab * (vb * den) + ac * (vc * den);
         }
 
+        // Also re-run every 2 s: the rover rig rebuilds component models after the shell closes, and the game puts part
+        // models back on layer 0 in places.
         void PayloadNoFlame()
         {
-            if (protectedParts.Count == 0)
-            {
-                foreach (GameObject g in payloadNoFlame) if (g != null && g.layer == noFlameLayer) g.layer = 0;
-                if (payloadNoFlame.Count > 0) fireflyDirty = true;
-                payloadNoFlame.Clear();
-                return;
-            }
-            if (noFlamePayloadMeshes.Length == 0) return;
-            string[] prefixes = noFlamePayloadMeshes.Split(',');
             foreach (Part p in protectedParts)
             {
                 if (p == null) continue;
-                foreach (MeshRenderer mr in p.transform.GetComponentsInChildren<MeshRenderer>(true))
+                layerScan.Clear();
+                p.transform.GetComponentsInChildren(true, layerScan);
+                for (int j = 0; j < layerScan.Count; j++)
                 {
-                    if (mr.gameObject.layer != 0 || mr.GetComponent<Collider>() != null) continue;
-                    foreach (string pre in prefixes)
-                        if (pre.Length > 0 && mr.name.StartsWith(pre))
-                        {
-                            mr.gameObject.layer = noFlameLayer;
-                            payloadNoFlame.Add(mr.gameObject);
-                            fireflyDirty = true;
-                            break;
-                        }
+                    MeshRenderer mr = layerScan[j];
+                    int layer = mr.gameObject.layer;
+                    // a collider on the same object would change its physics/raycast layer
+                    if (layer == noFlameLayer || mr.GetComponent<Collider>() != null || mr.GetComponentInParent<Part>() != p) continue;
+                    if (!payloadLayer.ContainsKey(mr)) payloadLayer[mr] = layer;
+                    mr.gameObject.layer = noFlameLayer;
+                    fireflyDirty = true;
                 }
             }
         }
 
-        readonly List<Mesh> splitMeshes = new List<Mesh>();
-        void SplitInward(MeshRenderer mr)
+        void RestorePayload()
         {
-            MeshFilter f = mr.GetComponent<MeshFilter>();
-            if (f == null || f.sharedMesh == null || !f.sharedMesh.isReadable) return;
-            Mesh src = f.sharedMesh;
-            Vector3[] v = src.vertices, n = src.normals;
-            if (n.Length != v.Length) return;
-            Matrix4x4 m = part.transform.worldToLocalMatrix * mr.transform.localToWorldMatrix;
-            Vector3 centre = new Vector3(0f, splitCentreY * sealRadius, 0f);
-            float r2 = splitRadius * sealRadius * splitRadius * sealRadius;
-            bool whole = System.Array.IndexOf(splitWholeMeshes.Split(','), mr.name) >= 0;
-            var inward = new bool[v.Length];
-            for (int i = 0; i < v.Length; i++)
-            {
-                Vector3 q = m.MultiplyPoint3x4(v[i]);
-                inward[i] = q.x * q.x + q.z * q.z < r2 && (whole || Vector3.Dot(m.MultiplyVector(n[i]), q - centre) < 0f);
-            }
-            Mesh outer = Instantiate(src), inner = Instantiate(src);
-            splitMeshes.Add(outer); splitMeshes.Add(inner);   // runtime copies: destroyed with the module
-            int moved = 0;
-            var a = new List<int>(); var b = new List<int>();
-            for (int sm = 0; sm < src.subMeshCount; sm++)
-            {
-                int[] t = src.GetTriangles(sm);
-                a.Clear(); b.Clear();
-                for (int i = 0; i < t.Length; i += 3)
-                {
-                    bool inw = inward[t[i]] && inward[t[i + 1]] && inward[t[i + 2]];
-                    List<int> to = inw ? b : a;
-                    to.Add(t[i]); to.Add(t[i + 1]); to.Add(t[i + 2]);
-                    if (inw) moved++;
-                }
-                outer.SetTriangles(a, sm);
-                inner.SetTriangles(b, sm);
-            }
-            var go = new GameObject(mr.name + "_inner");
-            go.transform.SetParent(mr.transform, false);
-            go.layer = noFlameLayer;
-            go.AddComponent<MeshFilter>().sharedMesh = inner;
-            go.AddComponent<MeshRenderer>().sharedMaterials = mr.sharedMaterials;
-            f.sharedMesh = outer;
-            Debug.Log("[MSLAeroshell] " + mr.name + ": " + moved + " inward triangles off the re-entry FX layer");
+            foreach (KeyValuePair<MeshRenderer, int> k in payloadLayer)
+                if (k.Key != null && k.Key.gameObject.layer == noFlameLayer) k.Key.gameObject.layer = k.Value;
+            if (payloadLayer.Count > 0) fireflyDirty = true;
+            payloadLayer.Clear();
         }
 
         void Refresh()
@@ -524,120 +463,10 @@ namespace MSLAeroshell
             protectedParts.UnionWith(wanted);
             wanted.Clear();
             visited.Clear();
-            if (changed) CollectCandidates();
-        }
-
-        // forceRenderingOff, not Renderer.enabled (other modules own enabled). Renderers come from the live transform tree,
-        // because the rover rig rebuilds component models after the shell closes. Each renderer is judged once.
-        void CollectCandidates()
-        {
-            Show();
-            candidates.Clear();
-            candidateMeshes.Clear();
-            poses.Clear();
-            nextPoseCheck = 0f;
-            Scan();
-            known.Clear();
-            known.UnionWith(scan);
-            if (!hideEnclosedPayload && !enclosedNoFlame) return;
-            foreach (MeshRenderer mr in scan)
-            {
-                if (mr.forceRenderingOff) continue;
-                MeshFilter f = mr.GetComponent<MeshFilter>();
-                if (f == null || f.sharedMesh == null) continue;
-                candidates.Add(mr);
-                candidateMeshes.Add(f.sharedMesh);
-            }
-            scan.Clear();
-        }
-
-        void Scan()
-        {
-            scan.Clear();
-            foreach (Part p in protectedParts)
-            {
-                if (p == null) continue;
-                foreach (MeshRenderer mr in p.transform.GetComponentsInChildren<MeshRenderer>(true))
-                    if (mr.GetComponentInParent<Part>() == p) scan.Add(mr);
-            }
-        }
-
-        // Every 2 s while payload is shielded: a renderer destroyed or added since the last collection (model rebuilt).
-        bool RenderersChanged()
-        {
-            if (protectedParts.Count == 0 || Time.unscaledTime < nextScan) return false;
-            nextScan = Time.unscaledTime + 2f;
-            Scan();
-            bool changed = scan.Count != known.Count;
-            if (!changed) foreach (MeshRenderer mr in scan) if (!known.Contains(mr)) { changed = true; break; }
-            scan.Clear();
-            return changed;
-        }
-
-        // Twice a second: re-judge only the meshes that moved against the shell.
-        void CheckPoses()
-        {
-            if (candidates.Count == 0 || Time.unscaledTime < nextPoseCheck) return;
-            nextPoseCheck = Time.unscaledTime + 0.5f;
-            var clock = System.Diagnostics.Stopwatch.StartNew();
-            Matrix4x4 toPart = part.transform.worldToLocalMatrix;
-            int before = hidden.Count, moved = 0;
-            for (int i = 0; i < candidates.Count; i++)
-            {
-                MeshRenderer mr = candidates[i];
-                if (mr == null) continue;
-                Matrix4x4 m = toPart * mr.transform.localToWorldMatrix, old;
-                if (poses.TryGetValue(mr, out old) && Same(old, m)) continue;
-                poses[mr] = m;
-                moved++;
-                bool hide = (allPayloadNoFlame && !hideEnclosedPayload) || Enclosed(m, candidateMeshes[i]);
-                if (hide == hidden.Contains(mr)) continue;
-                if (hideEnclosedPayload) mr.forceRenderingOff = hide;
-                if (hide) { hidden.Add(mr); HideLayer(mr); } else { hidden.Remove(mr); RestoreLayer(mr); }
-                fireflyDirty = true;
-            }
-            if (moved == 0) return;
-            vertices.Clear();
-            vertices.TrimExcess();
-            if (hidden.Count == before && poses.Count > moved) return;
-            long tris = 0;
-            for (int i = 0; i < candidates.Count; i++)
-                if (candidates[i] != null && hidden.Contains(candidates[i]))
-                    for (int k = 0; k < candidateMeshes[i].subMeshCount; k++) tris += candidateMeshes[i].GetIndexCount(k) / 3;
-            Debug.Log("[MSLAeroshell] closed shell: " + hidden.Count + " of " + candidates.Count + " payload meshes (" + tris +
-                " tris) " + (allPayloadNoFlame && !hideEnclosedPayload ? "in the closed shell" : "enclosed") + " and " + (hideEnclosedPayload ? "not drawn" : "off the FX layer") + "; " + moved + " re-judged in " + clock.ElapsedMilliseconds + " ms");
-        }
-
-        static bool Same(Matrix4x4 a, Matrix4x4 b)
-        {
-            for (int c = 0; c < 3; c++)
-                for (int r = 0; r < 3; r++)
-                    if (Mathf.Abs(a[r, c] - b[r, c]) > 0.01f) return false;
-            return Mathf.Abs(a.m03 - b.m03) < 0.02f && Mathf.Abs(a.m13 - b.m13) < 0.02f && Mathf.Abs(a.m23 - b.m23) < 0.02f;
-        }
-
-        void Show()
-        {
-            foreach (MeshRenderer r in hidden) if (r != null) { if (hideEnclosedPayload) r.forceRenderingOff = false; RestoreLayer(r); }
-            if (hidden.Count > 0) fireflyDirty = true;
-            hidden.Clear();
-            hiddenLayer.Clear();
-        }
-
-        void HideLayer(MeshRenderer mr)
-        {
-            // a collider on the same object would change its physics/raycast layer
-            if (mr.gameObject.layer == noFlameLayer || hiddenLayer.ContainsKey(mr) || mr.GetComponent<Collider>() != null) return;
-            hiddenLayer[mr] = mr.gameObject.layer;
-            mr.gameObject.layer = noFlameLayer;
-        }
-
-        void RestoreLayer(MeshRenderer mr)
-        {
-            int old;
-            if (!hiddenLayer.TryGetValue(mr, out old)) return;
-            hiddenLayer.Remove(mr);
-            if (mr != null && mr.gameObject.layer == noFlameLayer) mr.gameObject.layer = old;
+            if (!changed) return;
+            RestorePayload();
+            PayloadNoFlame();
+            Debug.Log("[MSLAeroshell] closed shell: " + payloadLayer.Count + " payload meshes of " + protectedParts.Count + " parts off the FX layer");
         }
 
         // Firefly is optional: found by name. Only a loaded effect is rebuilt; an unloaded one builds itself from the
@@ -666,63 +495,26 @@ namespace MSLAeroshell
                         t.GetMethod("CreateVesselFx", all, null, System.Type.EmptyTypes, null);
                     if (m == null) return;
                     m.Invoke(vm, null);
-                    Debug.Log("[MSLAeroshell] Firefly envelopes rebuilt (" + hidden.Count + " hidden payload meshes, layer " + noFlameLayer + " skipped)");
+                    Debug.Log("[MSLAeroshell] Firefly envelopes rebuilt (" + payloadLayer.Count + " payload meshes on layer " + noFlameLayer + ", skipped)");
                 }
                 catch (System.Exception e) { Debug.LogWarning("[MSLAeroshell] Firefly rebuild failed: " + e.Message); }
                 return;
             }
         }
 
-        // Allowed radius at height y (negative when y is past the forebody cone tip or behind the BIP).
-        float Wall(float y)
-        {
-            if (y >= 0f) return Mathf.Min(sealRadius, sealRadius - (y - forebodyInset * sealRadius) * Mathf.Tan(forebodyCone * Mathf.Deg2Rad));
-            if (y >= hipY) return Mathf.Lerp(sealRadius, hipRadius, y / hipY) - wallMargin;
-            if (y >= bipY) return Mathf.Lerp(hipRadius, bipRadius, (y - hipY) / (bipY - hipY)) - wallMargin;
-            return -1f;
-        }
-
-        // Bounds corners first (cheap, conservative); a mesh whose box pokes out is
-        // tested vertex by vertex, once per shell closure.
-        bool Enclosed(Matrix4x4 m, Mesh mesh)
-        {
-            Bounds b = mesh.bounds;
-            Vector3 c = b.center, e = b.extents;
-            for (int i = 0; i < 8; i++)
-                corners[i] = c + new Vector3((i & 1) != 0 ? e.x : -e.x, (i & 2) != 0 ? e.y : -e.y, (i & 4) != 0 ? e.z : -e.z);
-            bool inside = true;
-            for (int i = 0; i < 8 && inside; i++) inside = Inside(m.MultiplyPoint3x4(corners[i]));
-            if (inside) return true;
-            if (!mesh.isReadable) return false;
-            mesh.GetVertices(vertices);
-            for (int i = 0; i < vertices.Count; i++)
-                if (!Inside(m.MultiplyPoint3x4(vertices[i]))) return false;
-            return true;
-        }
-
-        bool Inside(Vector3 p)
-        {
-            float wall;
-            if (p.y >= 0f) wall = Mathf.Min(sealRadius, sealRadius - (p.y - forebodyInset * sealRadius) * Mathf.Tan(forebodyCone * Mathf.Deg2Rad));
-            else if (p.y >= hipY) wall = Mathf.Lerp(sealRadius, hipRadius, p.y / hipY) - wallMargin;
-            else if (p.y >= bipY) wall = Mathf.Lerp(hipRadius, bipRadius, (p.y - hipY) / (bipY - hipY)) - wallMargin;
-            else return false;
-            return wall > 0f && p.x * p.x + p.z * p.z <= wall * wall;
-        }
-
         void OnDestroy()
         {
             GameEvents.onVesselWasModified.Remove(OnModified);
             GameEvents.onVesselGoOffRails.Remove(OnModified);
+            GameEvents.onPartDie.Remove(OnAnyPartDie);
             foreach (Part p in protectedParts) if (p != null) p.RemoveShield(this);
             protectedParts.Clear();
-            DropProxy(noFlameMeshes.Split(','));
-            Show();
+            EnsureNameLists();
+            DropProxy(noFlameNames);
+            RestorePayload();
             wanted.Clear();
             visited.Clear();
             todo.Clear();
-            foreach (Mesh m in splitMeshes) if (m != null) Destroy(m);
-            splitMeshes.Clear();
         }
     }
 }

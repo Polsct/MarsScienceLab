@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.0 (2026-12-24)
+
+- New: the Perseverance rover, with rock coring and sample tubes.
+- New: the Ingenuity helicopter, carried under Perseverance.
+- New: rover camera window (Beta).
+- Reworked Curiosity model.
+- Fixes to entry, descent and landing and to the rovers.
+
 ## 1.0.1 (2026-11-20)
 
 - Small fixes to the Curiosity rover and Sky Crane.

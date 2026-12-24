@@ -10,9 +10,11 @@ foreach($ref in $refs){$argsList+=('-r:'+(Join-Path $managed $ref))}
 Get-ChildItem -LiteralPath $managed -Filter 'UnityEngine*.dll' | ForEach-Object {$argsList+=('-r:'+$_.FullName)}
 $argsList+=(Join-Path $PSScriptRoot 'plugin\ModuleCuriosityRig.cs')
 $argsList+=(Join-Path $PSScriptRoot 'plugin\ModuleCuriosityArmOps.cs')
+$argsList+=(Join-Path $PSScriptRoot 'plugin\ModuleCuriosityCamera.cs')
 $argsList+=(Join-Path $PSScriptRoot 'plugin\ModuleCuriosityComponent.cs')
 $argsList+=(Join-Path $PSScriptRoot 'plugin\ModuleCuriosityExperiment.cs')
 $argsList+=(Join-Path $PSScriptRoot 'plugin\ModuleCuriosityRTG.cs')
+$argsList+=(Join-Path $PSScriptRoot '..\tools\plugin\MSLModules.cs')
 $argsList+=(Join-Path $PSScriptRoot '..\tools\plugin\MSLLocalization.cs')
 $argsList+=(Join-Path $PSScriptRoot '..\tools\plugin\MSLVersion.cs')
 Invoke-CscCached $dest $argsList -Force:$Force

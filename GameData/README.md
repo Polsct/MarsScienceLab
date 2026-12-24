@@ -3,7 +3,7 @@
 Mars Science Laboratory (2011–2012) for KSP 1.12: cruise stage, aeroshell, Sky Crane and the Curiosity rover, built
 at true size from public sources. Entry, descent and landing fly themselves.
 
-**Version:** 1.0.1 · **Author:** Polsct · **License:** MIT, see [LICENSE.md](MarsScienceLab/LICENSE.md)
+**Version:** 1.1.0 · **Author:** Polsct · **License:** MIT, see [LICENSE.md](MarsScienceLab/LICENSE.md)
 
 ## Requirements
 
@@ -58,7 +58,9 @@ After landing, press **Deploy mobility** and drive with the normal rover control
 
 With RealSolarSystem the parts are 1:1. Otherwise size follows the home world radius (0.625x stock, 0.76x JNSQ,
 0.83x KSRSS), with mass, thrust and areas scaled to keep real-vehicle performance. Set a fixed size in
-`MSL_Scale.cfg` (`scale` = 0.2 to 2). Scaled craft files are written to `KSP/Ships/VAB` at start.
+`MSL_Scale.cfg` (`scale` = 0.2 to 2). At startup the mod updates or removes only unchanged `*_Scaled.craft`
+files bearing its checksum in `KSP/Ships/VAB`. Edited files and unmarked copies from older versions stay in place.
+Rename one of those copies if you want the mod to generate a new one at the current scale.
 
 ## Contracts
 
@@ -69,6 +71,6 @@ from the surface).
 ## Notes
 
 A fan recreation of NASA's Mars Science Laboratory from public reports and photographs; some dimensions are
-estimated. Not affiliated with or endorsed by NASA, JPL or the spacecraft's builders. Parts of the rover mesh are
-derived from the Curiosity Rover model by NASA 3D Resources (NASA/JPL-Caltech); the rocker-bogie suspension
-meshes are derived from the Mars 2020 Perseverance Rover model by NASA 3D Resources (NASA/JPL-Caltech).
+estimated. Not affiliated with or endorsed by NASA, JPL or the spacecraft's builders. Parts of the rover,
+helicopter and sample tube meshes are derived from models published by NASA 3D Resources and JPL (NASA/JPL-Caltech);
+see [LICENSE.md](MarsScienceLab/LICENSE.md).

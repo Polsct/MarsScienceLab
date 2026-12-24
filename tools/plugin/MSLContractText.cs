@@ -1,24 +1,18 @@
 // MSLContractText - Contract Configurator does not resolve #keys, so the MSL contracts' localization keys are
 // replaced in the game database with the player's language after ModuleManager has patched and before Contract
-// Configurator reads it. Registered by reflection as a ModuleManager post-patch callback; ModuleManagerPostLoad
-// translates again in case that failed. Only MSL* CONTRACT_GROUP / CONTRACT_TYPE values that are a whole key.
+// Configurator reads it (its own ModuleManager hook is an instance method, called after the static ones).
+// Only MSL* CONTRACT_GROUP / CONTRACT_TYPE values that are a whole key.
 using System;
 using System.Collections.Generic;
-using System.Reflection;
 using KSP.Localization;
 using UnityEngine;
 
 namespace MSLAeroshell
 {
-    [KSPAddon(KSPAddon.Startup.Instantly, true)]
-    public class MSLContractText : MonoBehaviour
+    public static class MSLContractText
     {
-        void Awake() { MSLPostPatch.Register(typeof(MSLContractText), "Translate"); }
-
-        // ModuleManager calls this static method in every assembly after loading
-        public static void ModuleManagerPostLoad() { Translate(); }
-
-        static void Translate()
+        // ModuleManager calls this static method in every assembly after all patches
+        public static void ModuleManagerPostLoad()
         {
             if (GameDatabase.Instance == null) return;
             Dictionary<string, string> text = Dictionary(Localizer.CurrentLanguage);

@@ -1,6 +1,6 @@
 name: Build
 
-# Compiles the three plugins against KSP 1.12.5 reference assemblies with their method bodies stripped
+# Compiles the four plugins against KSP 1.12.5 reference assemblies with their method bodies stripped
 # (KSPModdingLibs/KSPLibs, the same package ModuleManager and MechJeb2 build against).
 on:
   push:
@@ -49,7 +49,7 @@ jobs:
           Get-ChildItem $out -Filter '*.dll' | Remove-Item
           ./tools/plugin/build_plugin.ps1 -Force
           ./SkyCrane/plugin/build_plugin.ps1 -Force
-          ./Curiosity/build_plugin.ps1 -Force
+          ./Perseverance/build_plugin.ps1 -Force  # compiles MSLCuriosity.dll first
           Get-ChildItem $out -Filter '*.dll' | Format-Table Name, Length
 
       - uses: actions/upload-artifact@v4

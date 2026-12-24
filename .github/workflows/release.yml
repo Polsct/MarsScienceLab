@@ -46,7 +46,7 @@ jobs:
 
       - name: Check files
         run: |
-          for f in MSLAeroshell MSLSkyCrane MSLCuriosity; do
+          for f in MSLAeroshell MSLSkyCrane MSLCuriosity MSLPerseverance; do
             test -s "GameData/MarsScienceLab/Plugins/$f.dll" || { echo "::error::missing $f.dll"; exit 1; }
           done
           if grep -rIl 'version https://git-lfs' GameData Ships; then

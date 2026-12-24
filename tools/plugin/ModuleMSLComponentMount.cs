@@ -11,7 +11,6 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.Reflection;
 using UnityEngine;
 using UnityEngine.EventSystems;
 
@@ -30,7 +29,6 @@ namespace MSLAeroshell
         [KSPField] public bool decouplerFollowsAttachment = false;
 
         Dictionary<string, Quaternion> table;
-        static readonly FieldInfo explosiveNode = typeof(ModuleDecouplerBase).GetField("explosiveNode", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
 
         Dictionary<string, Quaternion> Table
         {
@@ -144,7 +142,7 @@ namespace MSLAeroshell
         }
 
         // a stack node this close (m, parent part frame) to a free mount node of this part counts as that mount node
-        const float StackRedirect = 0.05f;
+        internal const float StackRedirect = 0.05f;
 
         // nearest free mount node of this part within StackRedirect of the stage node it was stacked on
         AttachNode FreeMountAt(Part p, AttachNode on)
@@ -188,7 +186,7 @@ namespace MSLAeroshell
             AttachNode n = SurfaceAttached(part.parent) ? part.srfAttachNode : part.FindAttachNodeByPart(part.parent);
             if (n == null) return;
             d.explosiveNodeID = n == part.srfAttachNode ? "srf" : n.id;
-            if (explosiveNode != null) explosiveNode.SetValue(d, n);
+            d.ExplosiveNode = n;
         }
     }
 
@@ -206,10 +204,8 @@ namespace MSLAeroshell
         static Dictionary<string, HashSet<string>> nodes;
         // "stage part name/node id" -> names of the component parts that mount on that node
         static Dictionary<string, HashSet<string>> owners;
-        // m: a mount node's neighbour this close, on the same axis direction, takes a part that is not the mount's own
-        const float StackRedirect = 0.05f;
         Shader shader;
-        class Rec { public Part part; public AttachNode node; public Renderer icon, overlay; public Vector3 scale; public bool shrunk; }
+        class Rec { public Part part; public AttachNode node; public Renderer icon, overlay; public Material mat; public Vector3 scale; public bool shrunk; }
         readonly Dictionary<GameObject, Rec> recs = new Dictionary<GameObject, Rec>();
         readonly List<GameObject> dead = new List<GameObject>();
         readonly List<Vector3> taken = new List<Vector3>();
@@ -247,7 +243,7 @@ namespace MSLAeroshell
             if (on == null || !ids.Contains(on.id)) return false;
             if (owners.TryGetValue(stage.partInfo.name + "/" + on.id, out own) && own.Contains(other.partInfo.name)) return false;
             AttachNode best = null;
-            float bestDist = StackRedirect * stage.rescaleFactor;
+            float bestDist = ModuleMSLComponentMount.StackRedirect * stage.rescaleFactor;
             foreach (AttachNode n in stage.attachNodes)
             {
                 if (n == on || ids.Contains(n.id) || n.attachedPart != null) continue;
@@ -279,7 +275,7 @@ namespace MSLAeroshell
                 {
                     string mod = m.GetValue("name");
                     // the rover and its parts: every node (wheels, arm, mast, antennas, MMRTG)
-                    if (mod == "ModuleCuriosityComponent" || mod == "ModuleCuriosityRig") { d[ap.name] = null; continue; }
+                    if (mod == "ModuleCuriosityComponent" || MSL.Modules.IsA(mod, "ModuleCuriosityRig")) { d[ap.name] = null; continue; }
                     if (mod != "ModuleMSLComponentMount") continue;
                     d[ap.name] = null;
                     string stage = (m.GetValue("parentPart") ?? "").Replace('_', '.');
@@ -343,6 +339,7 @@ namespace MSLAeroshell
                 m.SetInt("_ZTest", (int)UnityEngine.Rendering.CompareFunction.Greater);
                 m.renderQueue = 3100;
                 o.sharedMaterial = m;
+                rec.mat = m;
                 rec.overlay = o;
             }
         }
@@ -416,7 +413,11 @@ namespace MSLAeroshell
             foreach (GameObject g in dead)
             {
                 Rec rec;
-                if (g != null && recs.TryGetValue(g, out rec) && rec.overlay != null) { Destroy(rec.overlay.sharedMaterial); Destroy(rec.overlay.gameObject); }
+                if (recs.TryGetValue(g, out rec))
+                {
+                    if (rec.mat != null) Destroy(rec.mat);
+                    if (rec.overlay != null) Destroy(rec.overlay.gameObject);
+                }
                 recs.Remove(g);
             }
             dead.Clear();
@@ -428,7 +429,8 @@ namespace MSLAeroshell
             foreach (var kv in recs)
             {
                 if (kv.Key != null && kv.Value.shrunk) kv.Key.transform.localScale = kv.Value.scale;
-                if (kv.Value.overlay != null) { Destroy(kv.Value.overlay.sharedMaterial); Destroy(kv.Value.overlay.gameObject); }
+                if (kv.Value.mat != null) Destroy(kv.Value.mat);
+                if (kv.Value.overlay != null) Destroy(kv.Value.overlay.gameObject);
             }
             recs.Clear();
         }
@@ -453,6 +455,9 @@ namespace MSLAeroshell
         // triggers count: KSP's pick (Physics.Raycast, triggers hit by default) lands on them too, and the component
         // colliders are triggers in the editor
         static bool Owns(Part p, Collider c, int mask) { return c.enabled && InMask(c, mask) && c.GetComponentInParent<Part>() == p; }
+
+        // the editor runs Find every frame: one collider buffer instead of a GetComponentsInChildren array per part
+        static readonly List<Collider> colliders = new List<Collider>();
 
         static bool Convex(Collider c)
         {
@@ -479,12 +484,14 @@ namespace MSLAeroshell
             {
                 if (!Component(p)) continue;
                 seen++;
-                foreach (Collider c in p.GetComponentsInChildren<Collider>())
+                p.GetComponentsInChildren(false, colliders);
+                foreach (Collider c in colliders)
                     if (Owns(p, c, mask) && c.Raycast(ray, out h, hitDist)) { hitPart = p; hitDist = h.distance; hitPoint = h.point; }
             }
             why = "no component on ray (" + seen + " components, ray " + ray.origin.ToString("F2") + ")";
-            if (hitPart == null) return null;
-            foreach (Collider c in hitPart.parent.GetComponentsInChildren<Collider>(true))
+            if (hitPart == null) { colliders.Clear(); return null; }
+            hitPart.parent.GetComponentsInChildren(true, colliders);
+            foreach (Collider c in colliders)
             {
                 bool off = switchedOff != null && switchedOff.Contains(c);
                 if (!(c.enabled || off) || !InMask(c, mask) || c.GetComponentInParent<Part>() != hitPart.parent) continue;
@@ -494,6 +501,7 @@ namespace MSLAeroshell
                 else if (c.Raycast(ray, out h, hitDist) && h.distance > hitDist - Reach) enclosing.Add(c);
                 c.enabled = was;
             }
+            colliders.Clear();
             why = "hit " + hitPart.partInfo.name + " at " + hitDist.ToString("F2") + ", no parent shell";
             if (enclosing.Count == 0) return null;
             // only when nothing else stands in front: another part seen first keeps the normal pick
@@ -522,13 +530,16 @@ namespace MSLAeroshell
         readonly HashSet<Collider> off = new HashSet<Collider>();
         readonly List<Collider> want = new List<Collider>();
         readonly List<Collider> enclosing = new List<Collider>();
+        readonly List<Collider> release = new List<Collider>();
 
         void Update()
         {
             want.Clear();
             Find();
-            foreach (Collider c in new List<Collider>(off))
-                if (!want.Contains(c)) { if (c != null) c.enabled = true; off.Remove(c); }
+            // colliders no longer wanted switch back on (collected first: off is not changed while it is walked)
+            foreach (Collider c in off) if (!want.Contains(c)) release.Add(c);
+            foreach (Collider c in release) { if (c != null) c.enabled = true; off.Remove(c); }
+            release.Clear();
             foreach (Collider c in want)
                 if (off.Add(c)) c.enabled = false;
         }
