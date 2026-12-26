@@ -3,11 +3,11 @@
 Mars Science Laboratory (2011–2012) for KSP 1.12: cruise stage, aeroshell, Sky Crane and the Curiosity rover, built
 at true size from public sources. Entry, descent and landing fly themselves.
 
-**Version:** 1.1.1 · **Author:** Polsct · **License:** MIT, see [LICENSE.md](MarsScienceLab/LICENSE.md)
+**Version:** 1.1.2 · **Author:** Polsct · **License:** MIT, see [LICENSE.md](MarsScienceLab/LICENSE.md)
 
 ## Requirements
 
-- KSP 1.12.x
+- KSP 1.12.x, or KSP Retooled 1.13
 - ModuleManager 4.2+
 - Textures Unlimited (without it the parts render black)
 

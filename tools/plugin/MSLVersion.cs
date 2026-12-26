@@ -5,11 +5,11 @@ using System.Reflection;
 
 [assembly: AssemblyProduct("Mars Science Lab")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 Polsct, MIT License")]
-[assembly: AssemblyVersion("1.1.1.0")]
-[assembly: AssemblyFileVersion("1.1.1.0")]
-[assembly: AssemblyInformationalVersion("1.1.1")]
+[assembly: AssemblyVersion("1.1.2.0")]
+[assembly: AssemblyFileVersion("1.1.2.0")]
+[assembly: AssemblyInformationalVersion("1.1.2")]
 
 internal static class MSLVersion
 {
-    public const string Text = "1.1.1";
+    public const string Text = "1.1.2";
 }

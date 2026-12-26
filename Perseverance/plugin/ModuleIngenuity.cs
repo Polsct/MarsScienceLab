@@ -272,7 +272,7 @@ namespace MSLPerseverance
             Vector3 up = (com - vessel.mainBody.position).normalized;
             double rho = vessel.atmDensity;
             float g = (float)FlightGlobals.getGeeForceAtPosition(com).magnitude;
-            float m = (float)vessel.totalMass;                                  // t: forces in kN
+            float m = rb.mass;   // t: forces in kN. Not vessel.totalMass: KSP gives a part at least partRBMassMin (2 kg in the stock game), and gravity pulls on that
             FlightCtrlState c = vessel.ctrlState;
             Vector3 v = vessel.srf_velocity;
             float vz = Vector3.Dot(v, up);

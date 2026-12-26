@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.2 (2026-12-26)
+
+- Ingenuity takes off on Mars with RealAntennas installed: the antenna no longer adds mass to it.
+- Ingenuity hovers without sinking: lift now uses its real physics mass.
+- Steadier rover suspension joints.
+- KSP Retooled 1.13 is supported and no longer triggers the version warning.
+
 ## 1.1.1 (2026-12-25)
 
 - New: the Perseverance rover, with rock coring and sample tubes.

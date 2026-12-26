@@ -1,6 +1,6 @@
 // Install check, shown once in the main menu when something is missing or misplaced: ModuleManager or Textures
 // Unlimited not loaded, MSLSkyCrane.dll / MSLCuriosity.dll not loaded, mod not in GameData/MarsScienceLab,
-// folders of older versions still present, Reflection Refresh off, or KSP not 1.12. Only lists problems; the log gets the same lines.
+// folders of older versions still present, Reflection Refresh off, or KSP not 1.12 (stock) or 1.13 (KSP Retooled). Only lists problems; the log gets the same lines.
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -53,7 +53,7 @@ namespace MSLAeroshell
                     old.Add(f);
             if (old.Count > 0) problems.Add(Localizer.Format("#MSL_Aeroshell_UI_Dep_old", string.Join(", ", old.ToArray())));
 
-            if (Versioning.version_major != 1 || Versioning.version_minor != 12)
+            if (Versioning.version_major != 1 || Versioning.version_minor < 12 || Versioning.version_minor > 13)
                 problems.Add(Localizer.Format("#MSL_Aeroshell_UI_Dep_ksp",
                     Versioning.version_major + "." + Versioning.version_minor + "." + Versioning.Revision));
         }

@@ -46,7 +46,6 @@ namespace MSLCuriosity
         // while the antisymmetric (terrain following) motion stays free. GAME stiffness, kN m per degree.
         [KSPField] public float differentialStiffness = 50f;
         [KSPField] public float differentialDamper = 2f;
-        [KSPField] public float maxJointMassRatio = 10f;
         // Off the ground: no link touched the ground for airborneTime s and the body is more than groundMargin (m at 1:1)
         // above its height when the rig started (or 2 m before any start).
         [KSPField] public float airborneTime = .3f, groundMargin = .5f;
@@ -85,6 +84,8 @@ namespace MSLCuriosity
             public bool Kinematic { get { return kind == "arm" || kind == "mast"; } }
             public Rigidbody rb;
             public HingeJoint hinge;
+            // Unity 6 reads NaN when the joint is at its zero (every new joint, a wheel or steering link held at 0).
+            public float HingeAngle { get { float a = hinge.angle; return float.IsNaN(a) ? 0f : a; } }
             public RigGroundProbe probe;
             public List<Collider> colliders = new List<Collider>();
         }
@@ -311,7 +312,18 @@ namespace MSLCuriosity
             armBlocked = false; armBlockedT = 0;
             lastPosition = part.rb.position; speedTrim = 0; lastCommand = Vector3.Dot((Vector3)vessel.srf_velocity, part.transform.right); running = true; rigOn = true; status = MSL.Localization.Text.Get("#MSL_Curiosity_UI_EXPERIMENTAL_rigid_links_differential");
         }
-        PhysicMaterial contactMat;
+        // KSP Retooled (Unity 6) renamed PhysicMaterial to PhysicsMaterial: the type comes from the property, so one DLL runs on both.
+        static readonly System.Reflection.PropertyInfo sharedMaterial = typeof(Collider).GetProperty("sharedMaterial");
+        UnityEngine.Object contactMat;
+        static UnityEngine.Object MakeContactMaterial()
+        {
+            System.Type t = sharedMaterial.PropertyType;
+            object m = System.Activator.CreateInstance(t, "CuriosityContact");
+            t.GetProperty("dynamicFriction").SetValue(m, .65f, null);
+            t.GetProperty("staticFriction").SetValue(m, .75f, null);
+            t.GetProperty("bounciness").SetValue(m, 0f, null);
+            return (UnityEngine.Object)m;
+        }
         void MakeBody(Link l)
         {
             l.rb = l.t.gameObject.AddComponent<Rigidbody>();
@@ -323,16 +335,16 @@ namespace MSLCuriosity
             l.rb.solverIterations = 24 * Passes(); l.rb.solverVelocityIterations = 12 * Passes();
             l.rb.velocity = part.rb.GetPointVelocity(l.rb.worldCenterOfMass); l.rb.angularVelocity = part.rb.angularVelocity;
             l.rb.maxAngularVelocity = 20;
-            if (contactMat == null) { contactMat = new PhysicMaterial("CuriosityContact"); contactMat.dynamicFriction = .65f; contactMat.staticFriction = .75f; contactMat.bounciness = 0; }
+            if (contactMat == null) contactMat = MakeContactMaterial();
             foreach (Collider c in l.colliders)
             {
                 c.enabled = true; MeshCollider mc = c as MeshCollider; if (mc != null) mc.convex = true;
-                c.sharedMaterial = contactMat;
+                sharedMaterial.SetValue(c, contactMat, null);
             }
             if (sphereWheels && l.kind == "drive" && l.colliders.Count > 0)
             {
                 l.roll = new GameObject("COL_WheelRoll"); l.roll.layer = l.colliders[0].gameObject.layer; l.roll.transform.SetParent(l.t, false);
-                SphereCollider sc = l.roll.AddComponent<SphereCollider>(); sc.radius = wheelRadius / Mathf.Max(l.roll.transform.lossyScale.x, 1e-4f); sc.sharedMaterial = contactMat;
+                SphereCollider sc = l.roll.AddComponent<SphereCollider>(); sc.radius = wheelRadius / Mathf.Max(l.roll.transform.lossyScale.x, 1e-4f); sharedMaterial.SetValue(sc, contactMat, null);
                 foreach (Collider c in l.colliders) c.enabled = false;
                 l.colliders.Add(sc);
             }
@@ -347,9 +359,6 @@ namespace MSLCuriosity
             l.hinge.anchor = Vector3.zero; l.hinge.axis = l.axis; l.hinge.autoConfigureConnectedAnchor = false;
             l.hinge.connectedAnchor = parentBody.transform.InverseTransformPoint(l.t.position);
             l.hinge.enableCollision = false;
-            // PhysX loses joint stiffness at large mass ratios (5 kg wheel on a 900 kg body): the rover creeps
-            // downhill on held wheels and the chains drift. Let the solver see the parent as at most N x the link.
-            float ratio = parentBody.mass / l.rb.mass; if (ratio > maxJointMassRatio) l.hinge.connectedMassScale = maxJointMassRatio / ratio;
             if (l.kind != "drive") { JointLimits lim = l.hinge.limits; lim.min = l.lo; lim.max = l.hi; l.hinge.limits = lim; l.hinge.useLimits = true; }
             // the hinge limits keep a chain apart, not its hulls: a link never collides with any body up its chain to the
             // rover body (a rear wheel's roll sphere reaches into the bogie hull, the bogie into the body box)
@@ -372,7 +381,7 @@ namespace MSLCuriosity
         void Differential()
         {
             Link l = byName["Rocker_L"], r = byName["Rocker_R"];
-            float al = l.hinge.angle, ar = r.hinge.angle, half = (al - ar) * .5f;
+            float al = l.HingeAngle, ar = r.HingeAngle, half = (al - ar) * .5f;
             differentialError = Mathf.DeltaAngle(0, al + ar);
             Spring(l, half, differentialStiffness, differentialDamper); Spring(r, -half, differentialStiffness, differentialDamper);
             Link bar = byName["Differential_Crossbar"]; bar.t.localRotation = bar.rot * Quaternion.AngleAxis(al, bar.axis);
@@ -391,7 +400,7 @@ namespace MSLCuriosity
         float RateOf(Link l) { return l.kind == "mast" && mastRate > 0f ? mastRate : jointRate; }
         void TrackAngle(Link l)
         {
-            float raw = l.hinge.angle; l.angle += Mathf.DeltaAngle(l.lastRaw, raw); l.lastRaw = raw;
+            float raw = l.HingeAngle; l.angle += Mathf.DeltaAngle(l.lastRaw, raw); l.lastRaw = raw;
         }
         void Pose(Link l) { l.t.localRotation = l.rot * Quaternion.AngleAxis(l.angle, l.axis); }
         // joint angle of a link rotation (the inverse of Pose)
@@ -428,7 +437,7 @@ namespace MSLCuriosity
             if (park == l.parked) return;
             if (park)
             {
-                float a = l.hinge.angle; if (Mathf.Abs(a) > 175f) return;
+                float a = l.HingeAngle; if (Mathf.Abs(a) > 175f) return;
                 JointLimits lim = l.hinge.limits; lim.min = a - .01f; lim.max = a + .01f; lim.bounciness = 0; l.hinge.limits = lim; l.hinge.useLimits = true;
             }
             else l.hinge.useLimits = false;
